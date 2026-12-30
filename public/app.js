@@ -175,7 +175,7 @@ function liveGraphs(preview) {
     gs.forEach((g, i) => { let el = $(`[data-g="L${i}"]`, b); if (!el) { el = document.createElement('div'); el.className = 'graph'; el.dataset.g = 'L' + i; b.append(el); el.onpointermove = (e) => { if (!gdata[el.dataset.g] || !$('.strip', el)) return; at[i] = graphX(el, e); graphAt(el, at[i], (x) => ago(Date.now() + skew - x)); }; el.onpointerleave = () => { at[i] = null; graphAt(el, null); }; }
       el.innerHTML = (() => { const first = Math.min(now - 120e3, ...g.pens.map((p) => (buf[p.src] && buf[p.src][0] ? buf[p.src][0][0] : now))), x0 = Math.max(now - g.minutes * 60e3, first); return graphHtml('L' + i, g, buf, x0, now, [ago(now - x0), 'now']); })(); graphAt(el, at[i], (x) => ago(now - x)); });
   };
-  const set = (list) => { gs = list; const b = box(); if (b) b.innerHTML = ''; if (keys().join() !== had) { had = keys().join(); buf = {}; from = 0; } // the list may have been changed in place if (b && !preview) b.parentElement.hidden = !gs.length; draw(); step(); };
+  const set = (list) => { gs = list; const b = box(); if (b) b.innerHTML = ''; if (keys().join() !== had) { had = keys().join(); buf = {}; from = 0; } if (b && !preview) b.parentElement.hidden = !gs.length; draw(); step(); };
   async function step() {
     if (busy) { again = true; return; } if (dead || !gs.length || document.hidden) return; busy = true;
     try {
