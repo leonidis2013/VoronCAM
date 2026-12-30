@@ -1,0 +1,76 @@
+/* What the vision AI saw and said, comparing models, close-ups, and two prints side by side. */
+'use strict';
+const KIND = { overview: 'Failed print?', layer1: 'First layer?', nozzle: 'Plastic flowing?', bed: 'Bed clear?' };
+const SAID = { ok: ['ok', 'Looks good'], warning: ['warn', 'Going wrong'], failed: ['bad', 'Failed'], good: ['ok', 'Sticks well'], gaps: ['warn', 'Gaps'], lifting: ['bad', 'Lifting'], not_sticking: ['bad', 'Not sticking'], flowing: ['ok', 'Flowing'], none: ['bad', 'No plastic'], clear: ['ok', 'Clear'], object: ['warn', 'Something on it'], unclear: ['', 'Cannot tell'] };
+const mainWord = (v) => (v ? v.status || v.adhesion || v.flow || v.bed || '' : '');
+const answer = (v) => { const w = SAID[mainWord(v)] || ['', mainWord(v)]; return `<b class="${w[0]}">${esc(w[1])}</b>${v.issue && v.issue !== 'none' ? ' <span class="note">' + esc(v.issue.replace(/_/g, ' ')) + '</span>' : ''}${v.blob ? ' <b class="warn">Blob on the nozzle</b>' : ''} <span class="note num">${Math.round((v.confidence || 0) * 100)}% sure</span>`; };
+const isBad = (r) => !!r.v && (/^(warning|failed|gaps|lifting|not_sticking|none|object)$/.test(mainWord(r.v)) || r.v.blob === true);
+const secs = (ms) => (ms == null ? '–' : (ms / 1000).toFixed(1) + ' s');
+const SLOWMS = 7000;
+/** Filterable list of looks. o: { id (print), seek(t), recent } */
+function LooksList(el, looks, o) {
+  let f = 'all', cam = '', shown = 30; const list = looks.slice().reverse();
+  const src = (r) => { const id = r.print || o.id; return r.pic ? `/api/media/${id}/looks/${r.pic}` : r.inline ? `/api/look/${r.id}.jpg` : r.alt ? `/api/media/${id}/pics/${r.alt}` : r.t != null && o.video ? `/api/print/${id}/still?cam=${r.cam}&t=${r.t}` : ''; };
+  const match = (r) => (!cam || r.cam === cam) && (f === 'all' || (f === 'bad' ? isBad(r) : f === 'slow' ? r.ms > SLOWMS : f === 'fail' ? r.error : r.mark));
+  const count = (k) => { const was = f; f = k; const n = list.filter(match).length; f = was; return n; };
+  function models() {
+    const m = {}; for (const r of looks) { const k = r.model || 'Not recorded', a = m[k] = m[k] || { ms: [], fail: 0, right: 0, wrong: 0 }; if (r.error) a.fail++; else if (r.ms) a.ms.push(r.ms); if (r.mark) a[r.mark]++; }
+    return modelTable(Object.fromEntries(Object.entries(m).map(([k, a]) => [k, { n: a.ms.length, ms: a.ms.reduce((x, y) => x + y, 0), max: Math.max(0, ...a.ms), fail: a.fail, right: a.right, wrong: a.wrong }])));
+  }
+  function draw() {
+    const l = list.filter(match);
+    el.innerHTML = (o.recent ? '' : models()) + `<div class="row" style="margin:12px 0 4px"><div class="seg">${[['all', 'All'], ['bad', 'Problems'], ['slow', 'Slower than 7 s'], ['fail', 'No answer'], ['mark', 'Marked']].map(([k, t]) => `<button data-lf="${k}" class="${k === f ? 'on' : ''}">${t} <span class="num">${count(k)}</span></button>`).join('')}</div><select data-lc aria-label="Camera"><option value="">Both cameras</option><option value="overview" ${cam === 'overview' ? 'selected' : ''}>Main camera</option><option value="nozzle" ${cam === 'nozzle' ? 'selected' : ''}>Nozzle camera</option></select></div>
+    <div>${l.slice(0, shown).map((r) => `<div class="look" data-l="${r.id}">${src(r) ? `<button class="lp" data-big aria-label="Show larger"><img loading="lazy" alt="" src="${media(src(r))}"></button>` : '<span class="lp none">No picture</span>'}<div class="grow"><div class="row lh">${r.t != null && o.seek ? `<button class="link num" data-seek="${r.t}">${clock(r.t)}</button>` : `<span class="num note">${r.at ? when(r.at) : clock(r.t || 0)}</span>`}${r.layer ? `<span class="note">layer ${r.layer}</span>` : ''}${camTag(r.cam)}<span class="note">${KIND[r.kind] || ''}</span></div><div>${r.error ? `<b class="bad">No answer.</b> <span class="note">${esc(dot(r.error))}</span>` : answer(r.v)}</div>${r.v && r.v.reason ? `<div class="say">${esc(r.v.reason)}</div>` : ''}<div class="note num">${secs(r.ms)}${r.wait > 1000 ? ', after waiting ' + secs(r.wait) : ''}${r.model ? ' · ' + esc(r.model) : ''}</div></div>${r.v && (r.print || o.id) && !PANEL ? `<div class="seg vd"><button data-mk="right" class="${r.mark === 'right' ? 'on' : ''}">Right</button><button data-mk="wrong" class="${r.mark === 'wrong' ? 'on' : ''}">Wrong</button></div>` : ''}</div>`).join('') || '<p class="note">None here.</p>'}</div>${l.length > shown ? `<button data-more style="margin-top:10px">Show more (${l.length - shown})</button>` : ''}`;
+    $$('[data-lf]', el).forEach((b) => { b.onclick = () => { f = b.dataset.lf; shown = 30; draw(); }; }); $('[data-lc]', el).onchange = (e) => { cam = e.target.value; shown = 30; draw(); };
+    const m = $('[data-more]', el); if (m) m.onclick = () => { shown += 60; draw(); };
+    $$('.lp img', el).forEach((i) => { i.onerror = () => { i.parentElement.outerHTML = '<span class="lp none">No picture</span>'; }; });
+    $$('[data-seek]', el).forEach((b) => { b.onclick = () => o.seek(+b.dataset.seek); });
+    $$('[data-big]', el).forEach((b) => { b.onclick = () => { const r = looks.find((x) => x.id === b.closest('.look').dataset.l), id = r.print || o.id; wide(KIND[r.kind] || 'Picture', `<img src="${media(o.video && r.t != null ? `/api/print/${id}/still?big&cam=${r.cam}&t=${r.t}` : src(r))}" alt="" style="width:100%;border-radius:8px"><p>${r.v ? answer(r.v) : esc(r.error)}</p><p class="note">${esc(r.v ? r.v.reason : '')}</p>`); const im = $('#modal img'); im.onerror = () => { im.onerror = null; im.src = media(src(r)); }; }; });
+    $$('[data-mk]', el).forEach((b) => { b.onclick = () => { const r = looks.find((x) => x.id === b.closest('.look').dataset.l), w = r.mark === b.dataset.mk ? '' : b.dataset.mk; tryIt(async () => { await call('/api/print/' + (r.print || o.id), { look: r.id, verdict: w }); r.mark = w; $$('[data-mk]', b.parentElement).forEach((x) => x.classList.toggle('on', x.dataset.mk === w)); }, b); }; });
+  }
+  draw(); return draw;
+}
+const modelTable = (m) => Object.keys(m).length ? `<div class="wide"><table class="list"><tr><th>Model</th><th>Answers</th><th>Average</th><th>Slowest</th><th>No answer</th><th>Marked right</th><th>Marked wrong</th></tr>${Object.entries(m).map(([k, a]) => `<tr class="num"><td class="mono">${esc(k)}</td><td>${a.n}</td><td>${a.n ? secs(a.ms / a.n) : '–'}</td><td>${a.max ? secs(a.max) : '–'}</td><td class="${a.fail ? 'bad' : ''}">${a.fail}</td><td>${a.right}</td><td>${a.wrong}</td></tr>`).join('')}</table></div>` : '<p class="note">The AI has not looked yet.</p>';
+function wide(title, html) { const p = ask(title, html); $('.modal').classList.add('xl'); return p; }
+
+/* ---------- the same pictures for several models ---------- */
+function CompareModels(el, have) {
+  let R = null, t = 0, dead = false, pick = new Set();
+  const draw = () => {
+    const run = R && R.running; const m = (R && R.models) || [];
+    el.innerHTML = `<h2>Compare models</h2><p class="note">Shows pictures from your prints to each model, one after the other. Only while nothing is printing.</p>${have && have.length ? `<div class="row">${have.map((x) => `<label class="row chk"><input type="checkbox" value="${esc(x)}" ${pick.has(x) ? 'checked' : ''} ${run ? 'disabled' : ''}><span class="mono">${esc(x)}</span></label>`).join('')}</div><div class="row" style="margin-top:10px"><select data-n aria-label="How many pictures">${[6, 10, 20, 30].map((n) => `<option value="${n}" ${n === 10 ? 'selected' : ''}>${n} pictures</option>`).join('')}</select><button class="pri" data-go ${run ? 'disabled' : ''}>Compare</button>${run ? `<span class="note"><span class="spin"></span> ${esc(R.stage || '')}, ${R.done} of ${R.total}</span>` : ''}</div>` : '<p class="note">Connect the Jetson above to see its models.</p>'}
+    ${R && R.error ? `<p class="bad">${esc(dot(R.error))}</p>` : ''}${R && R.rows ? `<div class="wide" style="margin-top:12px"><table class="list cmp"><tr><th>Picture</th>${m.map((x) => `<th class="mono">${esc(x)}</th>`).join('')}</tr><tr class="num"><td><b>Average time</b></td>${m.map((_, k) => { const v = R.rows.map((r) => r.out[k] && r.out[k].ms).filter(Boolean); return `<td><b>${v.length ? secs(v.reduce((a, b) => a + b, 0) / v.length) : '–'}</b></td>`; }).join('')}</tr>${R.rows.some((r) => r.mark) ? `<tr class="num"><td><b>Fits your marks</b></td>${m.map((_, k) => { const v = R.rows.filter((r) => r.mark && r.out[k] && r.out[k].v), g = v.filter((r) => (mainWord(r.out[k].v) === mainWord(r.was)) === (r.mark === 'right')); return `<td><b>${v.length ? g.length + ' of ' + v.length : '–'}</b></td>`; }).join('')}</tr>` : ''}${R.rows.map((r) => `<tr><td><img src="/api/media/${r.print}/looks/${r.pic}" loading="lazy" alt="" style="width:130px;border-radius:6px;display:block"><span class="note">${KIND[r.kind]}${r.mark ? ', you marked ' + esc((SAID[mainWord(r.was)] || ['', ''])[1]) + ' as ' + r.mark : ''}</span></td>${m.map((_, k) => { const x = r.out[k]; return `<td class="w">${!x ? '<span class="note">…</span>' : x.error ? `<span class="bad">${esc(x.error)}</span>` : answer(x.v) + `<div class="note">${esc(x.v.reason)}</div><div class="note num">${secs(x.ms)}</div>`}</td>`; }).join('')}</tr>`).join('')}</table></div>` : ''}`;
+    $$('input[type=checkbox]', el).forEach((c) => { c.onchange = () => { c.checked ? pick.add(c.value) : pick.delete(c.value); }; });
+    const g = $('[data-go]', el); if (g) g.onclick = () => tryIt(async () => { R = await call('/api/compare-models', { models: [...pick], count: +$('[data-n]', el).value }); draw(); step(); }, g);
+  };
+  const step = async () => { clearTimeout(t); if (dead) return; if (R && R.running) t = setTimeout(async () => { try { R = await call('/api/compare-models'); if (!dead) draw(); } catch (e) { /* later */ } step(); }, 2000); };
+  call('/api/compare-models').then((r) => { if (dead) return; R = r.rows ? r : null; draw(); step(); }).catch(() => {}); draw();
+  return { models(h) { have = h; if (!dead) draw(); }, stop() { dead = true; clearTimeout(t); } };
+}
+
+/* ---------- two prints side by side ---------- */
+const human = (k) => { const s = k.replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
+function Versus(arg) {
+  let D = null, list = [], a = arg && arg.a, b = arg && arg.b, at = 0.5, q = '';
+  $('#main').innerHTML = '<p class="note">Loading…</p>';
+  const near = (s, l) => s.reduce((x, y) => (!x || Math.abs(y.layer - l) < Math.abs(x.layer - l) ? y : x), null);
+  const top = () => Math.max(1, ...[D.a, D.b].map((p) => Math.max(0, ...Object.keys(p.layers).map(Number), ...p.snaps.map((s) => s.layer))));
+  const side = (p, l, other) => {
+    let s = near(p.snaps, l); if (s && other) { const c = p.snaps.filter((x) => Math.abs(x.layer - s.layer) <= 3); s = c.reduce((x, y) => (Math.hypot(y.x - other.x, y.y - other.y) < Math.hypot(x.x - other.x, x.y - other.y) ? y : x), s); }
+    const t = p.layers[l] != null ? p.layers[l] : null; return { s, html: `${s ? `<img src="${media(`/api/media/${p.id}/snaps/${s.pic}`)}" alt="Nozzle camera, layer ${s.layer}"><p class="note num">Close-up at layer ${s.layer}, X ${s.x} Y ${s.y}${s.even != null ? ', line evenness ' + s.even : ''}</p>` : '<p class="note">No close-ups were saved for this print.</p>'}${t != null && p.cams.includes('overview') ? `<img src="${media(`/api/print/${p.id}/still?big&cam=overview&t=${t}`)}" alt="Main camera, layer ${l}">` : ''}` };
+  };
+  const pics = () => { const l = Math.max(1, Math.round(at * top())); $('#vl').textContent = 'Layer ' + l; const x = side(D.a, l), y = side(D.b, l, x.s); $('#va').innerHTML = x.html; $('#vb').innerHTML = y.html; $$('#va img,#vb img').forEach((i) => { i.onerror = () => i.remove(); }); };
+  const table = () => { const rows = (D.diff || []).filter((r) => !q || (r[0].replace(/_/g, ' ') + r[1] + r[2]).toLowerCase().includes(q.toLowerCase())); $('#vd').innerHTML = !D.diff ? '<p class="note">Slicer settings are saved from version 2026.03.00 on, so one of these prints does not have them.</p>' : rows.length ? `<div class="wide"><table class="list"><tr><th>Setting</th><th>Left</th><th>Right</th></tr>${rows.map((r) => `<tr><td class="w">${esc(human(r[0]))}</td><td class="w num">${esc(r[1]) || '–'}</td><td class="w num">${esc(r[2]) || '–'}</td></tr>`).join('')}</table></div>` : `<p class="note">${q ? 'Nothing matches.' : 'All ' + D.same + ' saved settings are the same.'}</p>`; };
+  const draw = () => {
+    const opt = (v) => list.map((p) => `<option value="${p.id}" ${p.id === v ? 'selected' : ''}>${esc(nice(p.file))}, ${when(p.started)}</option>`).join('');
+    const F = [['Line evenness', (p) => (p.quality ? p.quality.even + ' of 100' : '–')], ['Result', (p) => (STAT[p.status] || ['', p.status])[1]], ['Printing time', (p) => dur(p.duration)], ['Filament', (p) => esc(p.filament || '–')], ['Hotend and bed', (p) => (p.hot ? p.hot + ' / ' + (p.bed || '–') + ' °C' : '–')], ['Pressure advance', (p) => (p.pa == null ? '–' : p.pa)], ['Z offset', (p) => (p.z == null ? '–' : p.z + ' mm')]];
+    $('#main').innerHTML = `<div class="row" style="margin-bottom:14px"><button data-back>All prints</button><h1>Compare two prints</h1></div><div class="card"><div class="vs"><select data-s="a" aria-label="Left print">${opt(a)}</select><select data-s="b" aria-label="Right print">${opt(b)}</select></div><table class="list" style="margin-top:10px">${F.map(([n, f]) => `<tr><td class="note">${n}</td><td class="num">${f(D.a)}</td><td class="num">${f(D.b)}</td></tr>`).join('')}</table><p class="note">Line evenness compares prints of the same part. It is not a grade.</p></div>
+    <div class="card" style="margin-top:14px"><div class="row"><h2 style="margin:0" id="vl"></h2><input type="range" min="0" max="1000" value="${at * 1000}" id="vr" aria-label="Layer" class="grow"></div><div class="vs" style="margin-top:10px"><div id="va"></div><div id="vb"></div></div></div>
+    <div class="card" style="margin-top:14px"><div class="row" style="margin-bottom:8px"><h2 class="grow" style="margin:0">Slicer settings that differ</h2><input type="text" id="vq" placeholder="Search" aria-label="Search settings" value="${esc(q)}"></div><div id="vd"></div></div>`;
+    $('[data-back]').onclick = () => go('prints'); $$('[data-s]').forEach((s) => { s.onchange = () => { if (s.dataset.s === 'a') a = s.value; else b = s.value; load(); }; });
+    let w = 0; $('#vr').oninput = (e) => { at = e.target.value / 1000; $('#vl').textContent = 'Layer ' + Math.max(1, Math.round(at * top())); clearTimeout(w); w = setTimeout(() => { if ($('#va')) pics(); }, 180); }; $('#vq').oninput = (e) => { q = e.target.value; table(); }; pics(); table();
+  };
+  const load = () => tryIt(async () => { D = await call('/api/side-by-side?a=' + a + '&b=' + b); if (tab === 'versus') draw(); });
+  tryIt(async () => { list = (await call('/api/prints')).prints.filter((p) => p.status !== 'printing' && !p.tune); if (tab !== 'versus') return; if (list.length < 2) { $('#main').innerHTML = '<div class="row" style="margin-bottom:14px"><button data-back>All prints</button><h1>Compare two prints</h1></div><div class="card note">There must be two finished prints to compare.</div>'; $('[data-back]').onclick = () => go('prints'); return; } if (!a) a = list[0].id; if (!b) b = (list.find((p) => p.id !== a && p.file === (list.find((x) => x.id === a) || {}).file) || list.find((p) => p.id !== a)).id; load(); });
+  return {};
+}

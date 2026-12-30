@@ -12,7 +12,12 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Nozzle blob or knocked camera:** compares the nozzle with its normal view. Needs no AI.
 - **Two levels:** choose what happens when it *looks like* it is going wrong, and when it *really has*: nothing, alert, alert and pause if you don't answer, or pause right away.
 - **Skip one part** and keep the rest printing. VoronCAM suggests which one.
-- **Recording:** both cameras, searchable, with temperatures, flow, layers and alerts on one timeline. Timelapse included.
+- **Recording:** both cameras, searchable, with temperatures, flow, layers and alerts on one timeline. Play it from 0.1× to 60×, or step picture by picture. More pictures a second during the first layer and while a check is worried. A timelapse of each camera.
+- **AI history:** every picture the vision AI looked at, what it said, which model, and how long it took, also when it gave no answer. Mark answers right or wrong.
+- **Compare models:** show the same saved pictures to several models and see speed and answers side by side.
+- **Your own questions:** read, change and test what the vision AI is asked.
+- **Tuning assistant:** prints a small test, takes a sharp picture of every sample and suggests the best pressure advance, flow, first layer height or retraction.
+- **Print quality:** sharp close-ups through every print, a line evenness score, and two prints side by side with every OrcaSlicer setting that differs.
 - **Print performance:** gantry leveling, probe repeatability, bed mesh, temperatures, motion, electronics and timing for every print, and trends across prints.
 - **Your own graphs:** choose the pens, colors, scale and time in Settings, live and for recordings. Any number Klipper knows can be a pen.
 - **Crash context:** when Klipper stops, the video, readings and the end of `klippy.log` are kept.
@@ -49,6 +54,17 @@ All fit a Jetson with 8 GB. Avoid models that think out loud before answering: t
 - **Short of memory?** Other models loaded at the same time share the same 8 GB.
 - Without a vision AI, failed prints, blobs and camera problems are still watched. First layer, camera-based run-out and the bed check need it.
 
+## Tuning assistant
+
+The **Tuning** tab needs a nozzle camera. Aim it once: VoronCAM prints a small cross, takes 25 pictures from around it, and you tap the cross in the sharpest one. After that, each test prints its samples, parks the toolhead over each one, takes a picture and compares them.
+
+- **Stay at the printer.** A test heats, homes and moves right away. It can only be started from your home network, and only after you confirm that the bed is clear.
+- **It suggests, you decide.** The measuring compares pictures, so light, a shiny bed or black filament can fool it. Look at the pictures before you choose.
+- **It never changes the printer's configuration.** You enter the value in OrcaSlicer. Pressure advance can also be set until Klipper restarts.
+- The test starts with `PRINT_START BED_TEMP={bed} EXTRUDER_TEMP={temp}` and ends with `PRINT_END`. If your macros use other names, change the lines on the same page. **Look at the G-code** shows the whole test before you run it.
+
+**Blurry nozzle pictures?** Moving pictures blur when the camera's shutter is slow. If yours allows it, lower `exposure_time_absolute` in `crowsnest.conf` and raise `gain`.
+
 ## Reaching it from outside
 
 Put it behind a reverse proxy with https. Do not forward the port itself. For nginx:
@@ -81,7 +97,7 @@ Then, at the https address: **Settings > Security > Add a passkey**, turn on **O
 
 - **Run-out by camera is late by nature:** the camera sees the nozzle, not the spool, so it notices after plastic stops coming out. A filament switch in Klipper catches it earlier, and VoronCAM uses it by itself.
 - **A pause waits for the current move.** During `PRINT_START` Klipper finishes that macro first.
-- **Space:** at the normal settings, expect very roughly 0.2 to 0.6 GB per hour for two cameras. The oldest videos go first; reports stay.
+- **Space:** at the normal settings, expect very roughly 0.2 to 0.7 GB per hour for two cameras. The oldest videos go first; reports stay.
 - **Only one app per job:** if Obico runs too, both can pause a print. Turn one off once you trust the other.
 
 ## Updates

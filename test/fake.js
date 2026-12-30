@@ -4,6 +4,8 @@ const http = require('http');
 const { execFileSync } = require('child_process');
 const crypto = require('crypto');
 const con = require('./console.json');
+const scene = require('./scene');
+const toJpeg = (p) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', p.w + 'x' + p.h, '-i', 'pipe:0', '-vf', 'format=yuvj420p', '-q:v', '3', '-f', 'mjpeg', 'pipe:1'], { input: p.g, maxBuffer: 1e8 });
 
 const paint = (vf, src = 'color=c=0x1c2326:s=1280x720') => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', src, '-frames:v', '1', '-vf', vf, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'], { maxBuffer: 1e8 });
 const R = (x, y, w, h, c) => `drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=${c}:t=fill`;
@@ -33,15 +35,29 @@ async function world({ rate = 1 } = {}) {
     if (['printing', 'paused'].includes(job.state)) job.total += dt;
     if (job.state === 'printing' && job.total > 4) { job.print += dt; job.used += dt * 12; job.retries += 3; job.z = 0.2 + 0.2 * Math.floor(job.print / (w.layerSec || 12)); if (job.used >= 3000) { job.used = 3000; job.state = 'complete'; } }
   }, 100);
-  w.start = (f) => { Object.assign(job, { state: 'printing', filename: f || 'Cable clips_ASA_4m.gcode', total: 0, print: 0, used: 0, z: 0.2, excluded: [], begun: Date.now() / 1000 }); };
+  w.start = (f) => { clearTimeout(w.tuneT); w.at = w.shot = null; Object.assign(job, { state: 'printing', filename: f || 'Cable clips_ASA_4m.gcode', total: 0, print: 0, used: 0, z: 0.2, excluded: [], begun: Date.now() / 1000 }); };
+  /*
+   * Runs a tuning test that was sent to it: the toolhead jumps from one stop to the next, and the nozzle
+   * camera shows what a real one would see there. w.right is the value that prints best.
+   */
+  w.files = {}; w.right = 0.024; w.advance = 0.03; w.tuneT = null;
+  w.runTune = (name) => {
+    const l = w.files[name].split('\n'), aim = /Aim/.test(l[0]), pa = l.filter((x) => x.startsWith('SET_PRESSURE')).map((x) => +x.split('=')[1]).slice(0, -1), stops = [];
+    let x = 0, y = 0, z = 0; for (const c of l) { const m = (k) => { const q = new RegExp(' ' + k + '(-?[\\d.]+)').exec(c); return q ? +q[1] : null; }; if (c.startsWith('G1')) { x = m('X') ?? x; y = m('Y') ?? y; z = m('Z') ?? z; } if (c.startsWith('G4')) stops.push([x, y, z]); }
+    const use = aim ? stops.filter((_, i) => [6, 7, 8, 11, 12, 13, 16, 17, 18].includes(i)) : stops;
+    const cross = (dx, dy) => (u, v) => { const a = u + dx, b = v + dy; return (Math.abs(a) < 5 && Math.abs(b) < 0.4) || (Math.abs(a) < 0.4 && Math.abs(b) < 5) ? 0.8 : null; };
+    const shots = use.map((s, i) => toJpeg(scene.render(aim ? cross(s[0] - 175, s[1] - 175) : scene.paLine((pa[Math.floor(i / 2)] - w.right) / 0.05, i % 2), { seed: i + 1, spot: [0.5, 0.62] })));
+    Object.assign(job, { state: 'printing', filename: name, total: 5, print: 5, used: 60, z: 2, excluded: [], begun: Date.now() / 1000 }); w.at = [100, 100, 0.2]; w.shot = null; let i = -1; clearTimeout(w.tuneT);
+    const next = () => { if (job.state !== 'printing') { w.at = w.shot = null; return; } i++; if (i >= use.length) { w.at = w.shot = null; job.state = 'complete'; return; } w.moving = true; w.at = use[i].map((v, k) => v + (k < 2 ? 1.1 : 0)); setTimeout(() => { w.moving = false; w.shot = shots[i]; }, 250); w.tuneT = setTimeout(next, 3300); }; w.moving = true; w.tuneT = setTimeout(next, 2500);
+  };
   const status = () => {
     const t = Date.now() / 1000, on = job.state === 'printing' && job.print > 0, a = job.print;
     return {
       webhooks: { state: job.klippy, state_message: job.msg || 'Printer is ready' },
       print_stats: { filename: job.filename, total_duration: job.total, print_duration: job.print, filament_used: job.used, state: job.state, message: '', info: { total_layer: null, current_layer: null } },
-      virtual_sdcard: { progress: job.used / 3000 }, extruder: { temperature: 250 + Math.sin(t) * 0.4, target: job.state === 'standby' ? 0 : 250, power: 0.33, pressure_advance: 0.03 }, heater_bed: { temperature: 110 + Math.sin(t / 3) * 0.1, target: job.state === 'standby' ? 0 : 110, power: 0.21 },
+      virtual_sdcard: { progress: job.used / 3000 }, extruder: { temperature: 250 + Math.sin(t) * 0.4, target: job.state === 'standby' ? 0 : 250, power: 0.33, pressure_advance: w.advance }, heater_bed: { temperature: 110 + Math.sin(t / 3) * 0.1, target: job.state === 'standby' ? 0 : 110, power: 0.21 },
       'temperature_sensor EBB_NTC': { temperature: 58 + Math.sin(t / 9) }, 'temperature_sensor MCU': { temperature: 41 }, 'temperature_sensor SoC': { temperature: 35 }, 'temperature_host SoC': { temperature: 35 }, fan: { speed: 0.3 },
-      motion_report: { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
+      motion_report: w.at ? { live_position: [...w.at, job.used], live_velocity: w.moving ? 90 : 0, live_extruder_velocity: 0 } : { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
       gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_maximum: [350, 350, 340, 0] },
       system_stats: { sysload: 1.1, memavail: 3300000 }, mcu: { last_stats: { bytes_retransmit: 9, bytes_invalid: 0, mcu_awake: 0.01 } }, 'canbus_stats EBBCan': { rx_error: 0, tx_error: 0, tx_retries: job.retries },
       exclude_object: { objects: names.map(([name, x, y]) => ({ name, center: [x, y], polygon: [[x - 22, y - 22], [x + 22, y - 22], [x + 22, y + 22], [x - 22, y + 22]] })), excluded_objects: job.excluded, current_object: on ? names[Math.floor(a / 5) % 3][0] : null },
@@ -55,7 +71,8 @@ async function world({ rate = 1 } = {}) {
   };
   w.printer = await listen(async (req, res) => {
     const u = new URL(req.url, 'http://x'), p = u.pathname;
-    if (p === '/cam1') return stream(req, res, () => pics[w.overSet]); if (p === '/cam2') return stream(req, res, () => pics[w.nozSet]);
+    if (p === '/cam1') return stream(req, res, () => pics[w.overSet]); if (p === '/cam2') return stream(req, res, () => (w.shot ? [w.shot] : pics[w.nozSet]));
+    if (p.startsWith('/server/files/gcodes/')) { res.writeHead(206); return res.end('G1 X1\n; filament used [mm] = 3000\n; layer_height = 0.2\n; pressure_advance = ' + (w.slicerPa || 0.02) + '\n; printhost_apikey = SECRET\n; machine_start_gcode = X\n' + Array.from({ length: 12 }, (_, i) => '; setting_' + 'abcdefghijkl'[i] + ' = ' + i).join('\n') + '\n'); }
     if (p === '/printer/objects/list') return json(res, { result: { objects: Object.keys(status()) } });
     if (p === '/printer/objects/query') { const s = status(), o = {}; for (const [k, v] of u.searchParams) if (s[k]) o[k] = v ? Object.fromEntries(v.split(',').map((f) => [f, s[k][f]])) : s[k]; return json(res, { result: { status: o } }); }
     if (p === '/server/info') return json(res, { result: { klippy_state: job.klippy } }); if (p === '/printer/info') return json(res, { result: { state_message: job.msg } });
@@ -63,8 +80,11 @@ async function world({ rate = 1 } = {}) {
     if (p === '/server/files/metadata') return json(res, { result: { layer_height: 0.2, first_layer_height: 0.2, layer_count: 20, object_height: 4, estimated_time: 240, filament_total: 3000, filament_weight_total: 7.4, filament_type: 'ASA', filament_name: 'Test ASA', slicer: 'OrcaSlicer' } });
     if (p === '/server/gcode_store') { const t0 = con[0].time; return json(res, { result: { gcode_store: con.map((l) => ({ ...l, time: (job.begun || 0) + Math.min(3.9, (l.time - t0) / 300) })) } }); }
     if (p === '/server/files/logs/klippy.log') { res.writeHead(200); return res.end('x'.repeat(5000) + 'MCU shutdown: Timer too close\n'); }
+    if (p === '/server/files/upload') { const t = (await read(req)).toString(), n = /filename="([^"]+)"/.exec(t)[1], d = /name="path"\r\n\r\n([^\r]+)/.exec(t); w.files[(d ? d[1] + '/' : '') + n] = t.slice(t.indexOf('; VoronCAM'), t.lastIndexOf('\r\n--')); return json(res, { result: { item: {} } }, 201); }
     if (req.method === 'POST') {
       const b = JSON.parse((await read(req)).toString() || '{}'); w.calls.push(p + (b.script ? ' ' + b.script : ''));
+      if (p === '/printer/print/start') { if (w.files[b.filename]) w.runTune(b.filename); return json(res, { result: 'ok' }); }
+      if (/^SET_PRESSURE_ADVANCE/.test(b.script || '')) w.advance = +b.script.split('=')[1];
       if (p.endsWith('/pause')) job.state = 'paused'; if (p.endsWith('/resume')) job.state = 'printing'; if (p.endsWith('/cancel')) job.state = 'cancelled';
       if (/^EXCLUDE_OBJECT NAME=/.test(b.script || '')) job.excluded.push(b.script.split('=')[1]); if (b.script === 'CHANGE_FILAMENT') job.state = 'paused';
       return json(res, { result: 'ok' });
@@ -87,7 +107,7 @@ async function world({ rate = 1 } = {}) {
     const b = JSON.parse((await read(req)).toString()), own = req.url === '/api/chat', k = own ? Object.keys(b.format.properties).includes('status') ? 'overview' : b.format.properties.adhesion ? 'layer1' : b.format.properties.flow ? 'nozzle' : 'bed' : b.response_format.json_schema.name; w.asked.push(k); w.used.add(req.url);
     if (!(own ? b.messages[0].images[0] : b.messages[0].content[1].image_url.url.slice(23)).startsWith('/9j/')) return json(res, { error: 'no picture' }, 400);
     if (w.visionDown) return json(res, { error: { message: 'out of memory' } }, 500);
-    const say = { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) }; json(res, own ? { message: say, done: true } : { choices: [{ message: say }] });
+    w.prompt = own ? b.messages[0].content : ''; w.model = b.model; const say = { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) }; json(res, own ? { message: say, done: true } : { choices: [{ message: say }] });
   });
   w.ha = await listen(async (req, res) => {
     if (req.headers.authorization !== 'Bearer ha-token') return json(res, {}, 401); const b = await read(req);
@@ -102,7 +122,7 @@ async function world({ rate = 1 } = {}) {
   });
   w.press = (action) => socks.forEach((f) => f({ id: 1, type: 'event', event: { data: { action } } }));
   w.url = (k) => 'http://127.0.0.1:' + w[k].address().port;
-  w.stop = () => { clearInterval(tick); for (const k of ['printer', 'detector', 'jetson', 'ha']) { w[k].close(); w[k].closeAllConnections(); } };
+  w.stop = () => { clearInterval(tick); clearTimeout(w.tuneT); for (const k of ['printer', 'detector', 'jetson', 'ha']) { w[k].close(); w[k].closeAllConnections(); } };
   return w;
 }
 module.exports = { world };

@@ -15,6 +15,7 @@ const image = require('./lib/image');
 const { Monitor } = require('./lib/monitor');
 const channels = require('./lib/channels');
 const { SmallFeed } = require('./lib/cameras');
+const { Tuner, TuneError } = require('./lib/tune');
 
 const VERSION = fs.readFileSync(path.join(__dirname, 'VERSION'), 'utf8').trim();
 const DATA = process.env.DATA_DIR || '/data';
@@ -36,13 +37,14 @@ function build() {
   const monitor = new Monitor({ store, printer, ai, library, log });
   const notify = Notify.create(store, { action: (id, what, who) => monitor.answer(id, what, who).catch((e) => log('button on the phone: ' + e.message)) }, log);
   monitor.notify = notify;
-  return { store, auth, printer, ai, library, monitor, notify };
+  const tuner = new Tuner({ store, printer, monitor, library, log });
+  return { store, auth, printer, ai, library, monitor, notify, tuner };
 }
 
 class Bad extends Error { constructor(m, status) { super(m); this.status = status || 400; } }
 
 function start(port) {
-  const app = build(), { store, auth, printer, ai, library, monitor, notify } = app;
+  const app = build(), { store, auth, printer, ai, library, monitor, notify, tuner } = app;
   const PUB = path.join(__dirname, 'public');
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
   const statics = new Map();
@@ -102,12 +104,12 @@ function start(port) {
     res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': p.frame.length, 'cache-control': 'no-store', 'x-frame': String(p.n), 'x-age': String(age) }); res.end(p.frame);
   }
 
-  const slim = (p) => ({ id: p.id, file: p.file, started: p.started, ended: p.ended, status: p.status, duration: p.duration, material: p.material, filament: p.filament, layer: p.layer, layers: p.meta && p.meta.layer_count, alerts: (p.alerts || []).filter((a) => a.check !== 'camera').length, warnings: ((p.perf && p.perf.notes) || []).filter((n) => n.good === false).length, keep: p.keep, note: p.note, cause: p.cause, bytes: p.bytes, video: !!(p.parts && p.parts.length), timelapse: !!p.timelapse, ready: !!p.ready, thumb: !!library.file(p.id, 'thumb.jpg') });
+  const slim = (p) => ({ id: p.id, file: p.file, started: p.started, ended: p.ended, status: p.status, duration: p.duration, material: p.material, filament: p.filament, layer: p.layer, layers: p.meta && p.meta.layer_count, alerts: (p.alerts || []).filter((a) => a.check !== 'camera').length, warnings: ((p.perf && p.perf.notes) || []).filter((n) => n.good === false).length, keep: p.keep, note: p.note, cause: p.cause, bytes: p.bytes, tune: p.tune || '', even: p.quality ? p.quality.even : null, video: !!(p.parts && p.parts.length), timelapse: !!p.timelapse, ready: !!p.ready, thumb: !!library.file(p.id, 'thumb.jpg') });
   const CAUSES = ['', 'adhesion', 'spaghetti', 'warping', 'layer shift', 'clog', 'ran out', 'blob', 'printer stopped', 'my choice', 'other'];
 
   /** Trends and totals over all prints. */
   function stats() {
-    const ps = library.list().filter((p) => p.ended), by = {}, causes = {};
+    const ps = library.list().filter((p) => p.ended && !p.tune), by = {}, causes = {};
     let good = 0, bad = 0, secs = 0, meters = 0;
     for (const p of ps) {
       const ok = p.status === 'completed' && !p.cause, my = p.cause === 'my choice' || (p.status === 'cancelled' && !p.cause);
@@ -115,7 +117,8 @@ function start(port) {
       const c = p.cause || (p.status === 'completed' || my ? '' : p.status); if (c && c !== 'my choice') causes[c] = (causes[c] || 0) + 1;
       secs += p.duration || 0; meters += (p.perf && p.perf.filament.usedM) || 0;
     }
-    const trend = ps.filter((p) => p.perf).slice(0, 60).reverse().map((p) => ({ id: p.id, file: p.file, t: p.started, ok: p.status === 'completed', gantry: p.perf.gantry && p.perf.gantry.before, passes: p.perf.gantry && p.perf.gantry.passes, probe: p.perf.probe && p.perf.probe.avg, mesh: p.perf.mesh && p.perf.mesh.range, hotend: p.perf.heat.extruder && p.perf.heat.extruder.std, bed: p.perf.heat.heater_bed && p.perf.heat.heater_bed.std, prep: p.perf.time.prep }));
+    const trend = ps.filter((p) => p.perf).slice(0, 60).reverse().map((p) => ({ id: p.id, file: p.file, t: p.started, ok: p.status === 'completed', gantry: p.perf.gantry && p.perf.gantry.before, passes: p.perf.gantry && p.perf.gantry.passes, probe: p.perf.probe && p.perf.probe.avg, mesh: p.perf.mesh && p.perf.mesh.range, hotend: p.perf.heat.extruder && p.perf.heat.extruder.std, bed: p.perf.heat.heater_bed && p.perf.heat.heater_bed.std, prep: p.perf.time.prep, even: p.quality ? p.quality.even : null, filament: p.filament || p.material || '' }));
+    const models = {}; for (const p of library.list()) for (const [m, a] of Object.entries(p.ai || {})) { const o = models[m] = models[m] || { n: 0, ms: 0, max: 0, fail: 0, right: 0, wrong: 0 }; for (const k of ['n', 'ms', 'fail', 'right', 'wrong']) o[k] += a[k] || 0; o.max = Math.max(o.max, a.max || 0); }
     // what the marks say about the thresholds
     const marked = []; for (const p of ps) for (const a of p.alerts || []) if (a.verdict && a.check !== 'camera' && a.check !== 'crash') marked.push({ check: a.check, verdict: a.verdict, peak: a.peak });
     const checks = {}; for (const m of marked) { const c = checks[m.check] = checks[m.check] || { right: 0, wrong: 0, r: [], w: [] }; c[m.verdict]++; (m.verdict === 'right' ? c.r : c.w).push(m.peak); }
@@ -123,7 +126,7 @@ function start(port) {
       if (c.wrong >= 3 && c.wrong > c.right) c.hint = 'More false alarms than real ones. Lower the sensitivity a step' + (c.r.length ? ' and replay a real failure to make sure it is still caught.' : '.');
       else if (c.right >= 3 && !c.wrong) c.hint = 'No false alarms so far.'; delete c.r; delete c.w; void k;
     }
-    return { good, bad, cancelled: ps.length - good - bad, seconds: secs, meters: Math.round(meters), by, causes, trend, checks };
+    return { good, bad, cancelled: ps.length - good - bad, seconds: secs, meters: Math.round(meters), by, causes, trend, checks, models };
   }
 
   /** Marked pictures with their labels, for training a detector on this printer later. */
@@ -132,6 +135,7 @@ function start(port) {
     const add = (name, b) => { const h = Buffer.alloc(512); h.write(name, 0, 100); h.write('0000644\0' + '0000000\0' + '0000000\0', 100); h.write(b.length.toString(8).padStart(11, '0') + '\0', 124); h.write(Math.floor(Date.now() / 1000).toString(8).padStart(11, '0') + '\0', 136); h.write('        ', 148); h.write('0', 156); h.write('ustar\0' + '00', 257); let s = 0; for (const x of h) s += x; h.write(s.toString(8).padStart(6, '0') + '\0 ', 148); res.write(h); res.write(b); res.write(Buffer.alloc((512 - b.length % 512) % 512)); };
     const labels = [];
     for (const p of library.list()) for (const a of p.alerts || []) { if (!a.verdict || !a.pic) continue; const f = library.file(p.id, 'pics/' + a.pic); if (!f) continue; const n = 'pictures/' + p.id + '-' + a.pic; add(n, fs.readFileSync(f)); labels.push({ picture: n, check: a.check, verdict: a.verdict, boxes: a.boxes || [], text: a.text }); }
+    for (const p of library.list()) for (const r of Object.keys(p.marks || {}).length ? monitor.looks(p.id) : []) { const f = r.mark && r.pic && library.file(p.id, 'looks/' + r.pic); if (!f) continue; const n = 'pictures/' + p.id + '-look-' + r.pic; add(n, fs.readFileSync(f)); labels.push({ picture: n, question: r.kind, answer: r.v, model: r.model, verdict: r.mark }); }
     add('labels.json', Buffer.from(JSON.stringify(labels, null, 1))); res.end(Buffer.alloc(1024));
   }
 
@@ -145,26 +149,57 @@ function start(port) {
    * by itself and the page asks how far it is.
    */
   let tryout = null;
-  function tryVision(cam) {
+  function tryVision(cam, kind, prompt) {
     if (tryout && tryout.running) return tryout;
-    const t = tryout = { running: true, cam, stage: 'Taking a picture', from: Date.now(), text: '', error: '', pic: '' };
+    kind = kind || (cam === 'nozzle' ? 'nozzle' : 'overview'); const t = tryout = { running: true, cam, kind, stage: 'Taking a picture', from: Date.now(), text: '', error: '', pic: '' };
     (async () => {
       await ai.ensure(true); const q = ai.pullView(); if (q) throw new Error(q.active ? 'The model is downloading first. Test again when it is done.' : q.error);
       const pic = await image.jpeg(await monitor.cams[cam].next(10000), store.cfg.cameras[cam], cam === 'nozzle' ? 768 : 896); t.pic = 'data:image/jpeg;base64,' + pic.toString('base64');
       let mem = null; try { mem = await ai.memory(); } catch (e) { /* not Ollama, or an old one */ }
       if (mem && !mem.loaded) { t.stage = 'Loading the model into the Jetson\'s memory. The first time takes a while'; t.others = mem.others; await ai.warm(); }
       t.stage = 'The Jetson is looking at the picture'; const t1 = Date.now();
-      const v = await ai.ask(cam === 'nozzle' ? 'nozzle' : 'overview', pic, { layer: 0, patience: 240e3 }, { urgent: 5, maxAge: 240e3 });
+      const v = await ai.ask(kind, pic, Object.assign({ layer: 0, patience: 240e3 }, prompt == null ? {} : { prompt }, kind === 'overview' && monitor.cur ? monitor.ctx() : {}), { urgent: 5, maxAge: 240e3 });
       try { mem = await ai.memory(); } catch (e) { /* the same */ }
       const s = (Date.now() - t1) / 1000, slow = s > 25;
       t.ok = !slow; t.gpu = mem ? mem.gpu : null;
-      t.text = (cam === 'nozzle' ? 'Plastic flow: ' + v.flow + (v.blob ? ', blob on the nozzle' : '') : 'Print: ' + v.status) + ', ' + Math.round(v.confidence * 100) + '% sure. ' + v.reason;
+      t.text = ({ nozzle: 'Plastic flow: ' + v.flow, layer1: 'First layer: ' + String(v.adhesion).replace('_', ' '), bed: 'Bed: ' + v.bed, overview: 'Print: ' + v.status }[kind] + (v.blob ? ', blob on the nozzle' : '')) + ', ' + Math.round(v.confidence * 100) + '% sure. ' + v.reason;
       t.speed = 'Answered in ' + s.toFixed(1) + ' s' + (t.gpu === null ? '.' : ', ' + (t.gpu >= 99 ? 'fully on the GPU.' : t.gpu <= 1 ? 'on the CPU only.' : t.gpu + '% on the GPU.'));
       if (t.gpu !== null && t.gpu < 50) t.advice = 'Ollama is not using the Jetson\'s GPU. Restart it with JETSON_JETPACK=6 in its environment, then test again. The guide on GitHub has the steps.';
       else if (slow) t.advice = 'That is too slow to follow a first layer.' + (mem && mem.others && mem.others.length ? ' ' + mem.others.join(', ') + ' is in the Jetson\'s memory too.' : '') + ' Try qwen3-vl:2b-instruct.';
     })().catch((e) => { t.error = e.message + (/too long/.test(e.message) ? '. Check on the Jetson with "ollama ps" that the model runs on the GPU, or try a smaller model.' : ''); }).finally(() => { t.running = false; t.seconds = Math.round((Date.now() - t.from) / 1000); });
     return t;
   }
+
+  /** The same saved pictures, shown to several models one after the other. */
+  let versus = null; const versusFile = path.join(store.dir, 'compare.json'); try { versus = JSON.parse(fs.readFileSync(versusFile, 'utf8')); if (versus.running) { versus.running = false; versus.error = 'VoronCAM was restarted'; } } catch (e) { /* none yet */ }
+  async function compare(b) {
+    if (versus && versus.running) throw new Bad('A comparison is already running', 409); if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the Jetson now.', 409);
+    const have = await ai.models(), models = [...new Set((Array.isArray(b.models) ? b.models : []).map(String))].slice(0, 4), n = Math.max(3, Math.min(30, +b.count || 10));
+    if (models.length < 2) throw new Bad('Choose two models or more'); for (const m of models) if (!have.includes(m)) throw new Bad(m + ' is not on the Jetson');
+    const all = library.list().filter((p) => !b.print || p.id === b.print).slice(0, 20).flatMap((p) => monitor.looks(p.id).filter((r) => r.pic && r.v).map((r) => Object.assign({ print: p.id }, r)));
+    if (all.length < 3) throw new Bad('There are not enough saved pictures yet. The next print adds them.');
+    // marked ones first, then the unusual ones, then an even spread of the rest
+    const odd = (r) => (r.mark ? 3 : 0) + (/failed|warning|gaps|lifting|not_sticking|none|object/.test(Object.values(r.v).join()) ? 1 : 0), mixed = all.map((r, i) => [r, odd(r), (i * 0.618034) % 1]).sort((a, c) => c[1] - a[1] || a[2] - c[2]).map((x) => x[0]), pick = mixed.slice(0, Math.ceil(n / 2)).concat(mixed.slice(Math.ceil(n / 2)).sort((a, c) => (a.at * 0.618 % 1) - (c.at * 0.618 % 1)).slice(0, Math.floor(n / 2)));
+    const j = versus = { running: true, at: Date.now(), models, done: 0, total: pick.length * models.length, rows: pick.map((r) => ({ print: r.print, pic: r.pic, kind: r.kind, layer: r.layer, was: r.v, mark: r.mark || '', by: r.model, out: [] })) };
+    (async () => {
+      for (const [k, m] of models.entries()) {
+        j.stage = 'Loading ' + m; try { await ai.warm(m); } catch (e) { /* the first answer is then slower */ }
+        for (const r of j.rows) {
+          if (monitor.cur) throw new Error('Stopped, because a print started'); j.stage = m; const f = library.file(r.print, 'looks/' + r.pic); if (!f) { r.out[k] = { error: 'The picture is gone' }; j.done++; continue; }
+          try { const v = await ai.ask(r.kind, fs.readFileSync(f), { model: m, patience: 120e3 }, { urgent: 1, maxAge: 300e3 }); const { ms, model, ...said } = v; void model; r.out[k] = { ms, v: said }; } catch (e) { r.out[k] = { error: e.message }; } j.done++;
+        }
+      }
+    })().catch((e) => { j.error = e.message; }).finally(() => { j.running = false; try { fs.writeFileSync(versusFile, JSON.stringify(j), { mode: 0o600 }); } catch (e) { log(e.message); } });
+    return j;
+  }
+
+  /** Two prints next to each other: close-ups, scores and every slicer setting that differs. */
+  function sideBySide(a, b) {
+    const one = (id) => { const p = library.get(id); if (!p) throw new Bad('That print is not here', 404); let s = null; try { s = JSON.parse(fs.readFileSync(path.join(library.dirOf(id), 'slicer.json'), 'utf8')); } catch (e) { /* not saved */ } const lt = {}; for (const r of library.rows(id, 'readings')) if (!(r[1] in lt)) lt[r[1]] = r[0]; return { p, s, view: { id, file: p.file, started: p.started, status: p.status, duration: p.duration, filament: p.filament || p.material, quality: p.quality || monitor.quality(id), snaps: library.rows(id, 'snaps'), layers: lt, cams: [...new Set((p.parts || []).flatMap((q) => q.cams))], pa: p.perf ? p.perf.motion.pressureAdvance : null, hot: p.perf && p.perf.heat.extruder ? p.perf.heat.extruder.target : null, bed: p.perf && p.perf.heat.heater_bed ? p.perf.heat.heater_bed.target : null, z: p.perf ? p.perf.motion.zOffset : null } }; };
+    const A = one(a), B = one(b); let diff = null; if (A.s && B.s) diff = [...new Set(Object.keys(A.s).concat(Object.keys(B.s)))].filter((k) => A.s[k] !== B.s[k] && !/^(filament used|total|estimated|print_time)/.test(k)).sort().map((k) => [k, A.s[k] === undefined ? '' : A.s[k], B.s[k] === undefined ? '' : B.s[k]]);
+    return { a: A.view, b: B.view, diff, same: diff ? Object.keys(A.s).length : 0 };
+  }
+  let stills = 0; // pictures cut from videos, a few at a time
 
   const jobs = new Map(); // replays that look at the video again
 
@@ -187,10 +222,10 @@ function start(port) {
     const wall = req.headers.authorization || url.searchParams.has('t') ? auth.panel(req, url) : null;
     const me = wall ? null : auth.session(req);
     if (!me && !wall) throw new Bad('Sign in first', 401);
-    if (wall && !(wall.ticket ? !post && /^\/api\/(cam|media)\//.test(p) : /^\/api\/(state|panel|pens|live-values|bed|control|prints|stats|cam\/.+|media\/.+|alert\/.+)$/.test(p) || (!post && /^\/api\/print\/[^/]+(\/(readings|series|checks|console|replay))?$/.test(p)))) throw new Bad('A panel cannot do that. Use VoronCAM on a phone or computer.', 403);
+    if (wall && !(wall.ticket ? !post && /^\/api\/(cam|media|look)\/|^\/api\/print\/[^/]+\/still$/.test(p) : /^\/api\/(state|panel|pens|live-values|bed|control|prints|stats|looks|look\/.+|side-by-side|cam\/.+|media\/.+|alert\/.+)$/.test(p) || (!post && /^\/api\/print\/[^/]+(\/(readings|series|checks|console|replay|looks|snaps|still))?$/.test(p)))) throw new Bad('A panel cannot do that. Use VoronCAM on a phone or computer.', 403);
     if (p === '/api/panel') return json(res, { ticket: wall ? wall.newTicket() : '', bed: [store.cfg.printer.bedX, store.cfg.printer.bedY], cameras: { overview: store.cfg.cameras.overview, nozzle: store.cfg.cameras.nozzle } });
 
-    if (p === '/api/state') return json(res, Object.assign({ version: VERSION, update: update.latest && update.latest > VERSION ? update.latest : '' }, monitor.view()));
+    let q; if (p === '/api/state') return json(res, Object.assign({ version: VERSION, update: update.latest && update.latest > VERSION ? update.latest : '' }, monitor.view()));
     if (p === '/api/auth/logout' && post) { auth.logout(req, res, me); return json(res, { ok: true }); }
     if (p === '/api/auth/confirm' && post) { await auth.confirm(req, me, await body(req, 8192)); return json(res, { ok: true }); }
     if (p === '/api/auth/passkey/new' && post) return json(res, auth.passkeyOptions(req, me));
@@ -232,11 +267,28 @@ function start(port) {
       if (w === 'models') return json(res, { ok: true, models: await ai.models() });
       if (w === 'model') { await ai.ensure(true); return json(res, { ok: true, pull: ai.pullView() }); }
       if (w === 'vision' || w === 'nozzle') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); return json(res, tryVision(w === 'nozzle' ? 'nozzle' : 'overview')); }
+      if (w === 'prompt') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); const b = await body(req, 16384); if (!Ai.P[b.kind]) throw new Bad('Unknown question'); return json(res, tryVision(['layer1', 'nozzle'].includes(b.kind) ? 'nozzle' : 'overview', b.kind, String(b.text || '').slice(0, 4000))); }
       if (w === 'phones') return json(res, { ok: true, services: await notify.services() });
       if (w === 'alert') { let pic = null; try { pic = await image.jpeg(await monitor.cams.overview.next(5000), store.cfg.cameras.overview, 768); } catch (e) { /* without a picture */ } const r = await notify.send({ id: crypto.randomBytes(6).toString('hex'), level: 1, title: 'VoronCAM test', text: 'Alerts reach this phone.', picture: pic, buttons: [] }); if (!r.sent) throw new Bad(r.failed[0] || 'No way to send alerts is set up yet'); return json(res, { ok: true, text: 'Sent' }); }
       throw new Bad('Not found', 404);
     }
     if (p === '/api/test/progress') return json(res, Object.assign({}, tryout, tryout && tryout.running ? { seconds: Math.round((Date.now() - tryout.from) / 1000) } : {}));
+    if (p === '/api/prompts') return json(res, { prompts: Object.fromEntries(Object.keys(Ai.P).map((k) => [k, { text: Ai.P[k].text, answers: Ai.allowed(k) }])) });
+    if (p === '/api/looks') return json(res, { looks: monitor.recent.map((r) => { const o = Object.assign({}, r, { inline: !!r.inline }), pr = r.print && library.get(r.print); if (pr && pr.marks && pr.marks[r.id]) o.mark = pr.marks[r.id]; return o; }) });
+    if ((q = /^\/api\/look\/([a-f0-9]{8})\.jpg$/.exec(p))) { const r = monitor.recent.find((x) => x.id === q[1] && x.inline); if (!r) throw new Bad('Not found', 404); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': r.inline.length, 'cache-control': 'no-store' }); return res.end(r.inline); }
+    if (p === '/api/compare-models') { if (post) await compare(await body(req, 8192)); return json(res, versus || {}); }
+    if (p === '/api/side-by-side') return json(res, sideBySide(String(url.searchParams.get('a')), String(url.searchParams.get('b'))));
+    if (p === '/api/tune' && !post) return json(res, tuner.view());
+    if (p.startsWith('/api/tune/')) {
+      const w = p.slice(10); if ((q = /^pic\/([a-f0-9]{10})\/(\d{1,2}\.jpg)$/.exec(w))) { const f = tuner.pic(q[1], q[2]); if (!f) throw new Bad('Not found', 404); return sendFile(req, res, f, 'image/jpeg', { 'cache-control': 'private, max-age=86400' }); }
+      if (!post) throw new Bad('Not found', 404); const b = await body(req, 16384);
+      try {
+        if (w === 'plan') { const r = tuner.plan(String(b.test), b); return json(res, b.file ? { gcode: r.gcode } : { samples: r.samples, views: r.views, filament: r.filament }); }
+        if (w === 'start') { if (auth.client(req).remote) throw new Bad('A test heats and moves the printer, so it can only be started from your home network.', 403); log('tuning: ' + String(b.test).slice(0, 10) + ' started from ' + auth.client(req).ip); try { await tuner.start(String(b.test), b); } catch (e) { if (e.bed) return json(res, { error: e.message, bed: true }, 409); throw e; } }
+        else if (w === 'stop') await tuner.cancel(); else if (w === 'aim') await tuner.aim(String(b.id), +b.n, b.spot); else if (w === 'turn') tuner.turn(b.axis); else if (w === 'choose') tuner.choose(String(b.id), b.value); else if (w === 'use') await tuner.use(String(b.id)); else if (w === 'delete') tuner.remove(String(b.id)); else throw new Bad('Not found', 404);
+      } catch (e) { if (e instanceof TuneError) throw new Bad(e.message); throw e; }
+      return json(res, tuner.view());
+    }
     if (p === '/api/pens') return json(res, { pens: monitor.channels(), graphs: store.cfg.graphs });
     if (p === '/api/live-values') {
       const k = (url.searchParams.get('keys') || '').split(',').filter(channels.validKey).slice(0, 80), from = +url.searchParams.get('from') || 0;
@@ -264,11 +316,18 @@ function start(port) {
       if (!what && !post) { const o = Object.assign({}, pr); delete o.perfState; return json(res, Object.assign(o, { live: !!(monitor.cur && monitor.cur.print.id === pr.id), log: fs.existsSync(path.join(library.dirOf(pr.id), 'klippy-tail.log')), causes: CAUSES })); }
       if (!what && post) {
         const b = await body(req); if (typeof b.note === 'string') pr.note = b.note.slice(0, 2000); if (CAUSES.includes(b.cause)) pr.cause = b.cause; if (typeof b.keep === 'boolean') pr.keep = b.keep;
+        if (b.look) { monitor.mark(pr.id, String(b.look), b.verdict); return json(res, { ok: true }); }
         if (b.alert) { const a = pr.alerts.find((x) => x.id === b.alert); if (!a || !['right', 'wrong', ''].includes(b.verdict)) throw new Bad('Not found', 404); a.verdict = b.verdict; const l = monitor.alerts.find((x) => x.id === a.id); if (l) l.verdict = b.verdict; }
         library.save(pr); return json(res, { ok: true });
       }
       if (what === 'readings') return json(res, library.rows(pr.id, 'readings').concat(monitor.cur && monitor.cur.print === pr ? monitor.cur.tele : []));
       if (what === 'series') { const k = (url.searchParams.get('keys') || '').split(',').filter(channels.validKey).slice(0, 80); return json(res, channels.series(k, library.rows(pr.id, 'readings').concat(monitor.cur && monitor.cur.print === pr ? monitor.cur.tele : []), library.rows(pr.id, 'values'), small(req) ? 500 : 1200)); }
+      if (what === 'looks') return json(res, { looks: monitor.looks(pr.id), ai: pr.ai || {} });
+      if (what === 'snaps') return json(res, { snaps: library.rows(pr.id, 'snaps'), quality: pr.quality || monitor.quality(pr.id) });
+      if (what === 'still') {
+        const t = +url.searchParams.get('t'), c = url.searchParams.get('cam') === 'nozzle' ? 'nozzle' : 'overview'; if (!Number.isFinite(t) || !pr.ready) throw new Bad('Not found', 404); if (stills > 40) throw new Bad('Too many at once', 429);
+        stills++; let b; try { b = await monitor.still(pr.id, c, t, url.searchParams.has('big') ? 1280 : 480); } finally { stills--; } if (!b) throw new Bad('There is no video of that moment', 404); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=86400' }); return res.end(b);
+      }
       if (what === 'checks') return json(res, library.rows(pr.id, 'checks').map((r) => { delete r.boxes; return r; }));
       if (what === 'console') return json(res, library.rows(pr.id, 'console'));
       if (what === 'log') { const f = path.join(library.dirOf(pr.id), 'klippy-tail.log'); if (!fs.existsSync(f)) throw new Bad('No log was saved', 404); return sendFile(req, res, f, 'text/plain; charset=utf-8', { 'content-disposition': 'attachment; filename="klippy-' + pr.id + '.log"' }); }
@@ -322,7 +381,7 @@ function start(port) {
   checkUpdate(); setTimeout(() => ai.detectorHealth().catch(() => {}), 3000).unref();
   monitor.start();
   server.listen(port, () => log('VoronCAM ' + VERSION + ' on port ' + server.address().port));
-  const stop = async () => { timers.forEach(clearInterval); notify.stop(); ai.stop(); server.close(); server.closeAllConnections(); await monitor.stop(); };
+  const stop = async () => { timers.forEach(clearInterval); notify.stop(); ai.stop(); tuner.stop(); server.close(); server.closeAllConnections(); await monitor.stop(); };
   return Object.assign(app, { server, stop });
 }
 

@@ -12,12 +12,42 @@
 <link rel="manifest" href="/app.webmanifest">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/boot.css">
 </head>
 <body>
+<div id="boot" role="status" aria-label="VoronCAM is starting">
+  <div class="bt-grid"></div>
+  <svg class="bt-deco" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <g transform="translate(240 190)"><circle r="46"/><circle r="70" class="dash"/><path d="M-90 0H90M0-90V90"/></g>
+    <g transform="translate(1330 680)"><circle r="34"/><circle r="56" class="dash"/><path d="M-74 0H74M0-74V74"/></g>
+    <g transform="translate(1480 120)"><path d="M0 0H22M0 300H22M11 0V300"/><path class="ah" d="M11 0l-4 11h8zM11 300l-4-11h8z"/></g>
+    <g transform="translate(140 790)"><path d="M0 0V22M420 0V22M0 11H420"/><path class="ah" d="M0 11l11-4v8zM420 11l-11-4v8z"/></g>
+    <path class="dash" d="M1050 120A160 160 0 0 1 1210 280"/>
+  </svg>
+  <div class="bt-coord" id="bt-xyz">X 175.0  Y 175.0  Z 000.2</div>
+  <div class="bt-sketch"><svg viewBox="0 0 640 330" aria-hidden="true">
+    <path class="guide" d="M10 246H630M10 160H630M142 8V300"/>
+    <!-- the printer: frame, gantry and bed -->
+    <path class="ln f1" pathLength="1" d="M34 268V34Q34 24 44 24H240Q250 24 250 34V268"/>
+    <path class="ln f2" pathLength="1" d="M22 268H262"/>
+    <path class="ln f3" pathLength="1" d="M58 246H226M74 246V258M210 246V258"/>
+    <!-- the logo, printed layer by layer -->
+    <g class="bt-logo"><image href="/logo.svg" x="78" y="116" width="128" height="128"/></g>
+    <g class="bt-z"><path class="rail" d="M40 84H244"/><g class="bt-x"><path class="head" d="M124 62H160V92L149 106H135L124 92Z"/><path class="tip" d="M137 106H147L143.500 113H140.500Z"/><circle class="drop" cx="142" cy="116" r="2.600"/></g></g>
+    <text class="word" x="284" y="196" textLength="328" lengthAdjust="spacingAndGlyphs">Voron<tspan class="cam">CAM</tspan></text>
+    <path class="dim" d="M284 214V232M612 214V232M284 223H612"/><path class="arw" d="M284 223l11-4v8zM612 223l-11-4v8z"/>
+    <text class="tag" x="448" y="254" text-anchor="middle">PRINT MONITOR</text>
+    <text class="ver" id="bt-ver" x="612" y="124" text-anchor="end"></text>
+  </svg><div class="bt-status" id="bt-status">Starting</div></div>
+  <div class="bt-title"><span>DWG</span><b>VORONCAM</b><span>REV</span><b id="bt-rev">–</b><span>LAYER</span><b>0.20 mm</b></div>
+</div>
 <div id="root"></div>
 <div id="modal"></div>
 <div class="toast" id="toast" role="status"></div>
 <noscript>VoronCAM needs JavaScript.</noscript>
+<script src="/boot.js"></script>
+<script src="/looks.js"></script>
+<script src="/tuning.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
