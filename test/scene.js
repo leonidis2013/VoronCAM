@@ -18,4 +18,6 @@ const paLine = (off, end) => (u, v) => { const t = u + 0.5, w = 0.45 * (1 + (end
 /** off: too little (minus) or too much plastic */
 const patch = (off) => (u, v) => { const p = 0.407, f = ((v / p) % 1 + 1) % 1 - 0.5; const gap = Math.max(0, -off) * 0.5, ridge = Math.max(0, off) * 0.5; return 0.5 + 0.03 * Math.cos(f * 2 * Math.PI) - (Math.abs(f) > 0.5 - 0.16 ? gap : 0) + (Math.abs(f) > 0.5 - 0.12 ? ridge : 0); };
 const threads = (n, seed) => { const r = rand(seed), l = Array.from({ length: n }, () => [r() * 3 - 1.5, (r() - 0.5) * 0.3]); return (u, v) => { for (const [b, s] of l) if (Math.abs(v - b - s * u - 0.05 * Math.sin(u * 2)) < 0.035) return 0.75; return null; }; };
-module.exports = { render, paLine, patch, threads, rand };
+/** off: how badly the bridge hangs, 0 is straight. The far side of the picture is the dark bed below. */
+const span = (off, seed) => { const r = rand(seed), wob = Array.from({ length: 14 }, () => [(r() - 0.5) * off, r() * 6]); return (u, v) => { const drop = Math.abs(off) * 0.9 * (1 - (u / 12.5) ** 2), y = v + drop, k = Math.floor(y / 0.407); if (y < -2.5 || y > 2.5) return -0.4; const [a, f] = wob[((k % 14) + 14) % 14], q = (((y + a * 0.25 * Math.sin(u * 1.3 + f)) / 0.407) % 1 + 1) % 1 - 0.5; return 0.45 + 0.2 * Math.cos(q * 2 * Math.PI) - (Math.abs(q) > 0.4 ? 0.12 : 0); }; };
+module.exports = { span, render, paLine, patch, threads, rand };

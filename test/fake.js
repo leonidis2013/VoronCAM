@@ -43,7 +43,7 @@ async function world({ rate = 1 } = {}) {
   w.files = {}; w.right = 0.024; w.advance = 0.03; w.tuneT = null;
   w.runTune = (name) => {
     const l = w.files[name].split('\n'), aim = /Aim/.test(l[0]), pa = l.filter((x) => x.startsWith('SET_PRESSURE')).map((x) => +x.split('=')[1]).slice(0, -1), stops = [];
-    let x = 0, y = 0, z = 0; for (const c of l) { const m = (k) => { const q = new RegExp(' ' + k + '(-?[\\d.]+)').exec(c); return q ? +q[1] : null; }; if (c.startsWith('G1')) { x = m('X') ?? x; y = m('Y') ?? y; z = m('Z') ?? z; } if (c.startsWith('G4')) stops.push([x, y, z]); }
+    let x = 0, y = 0, z = 0; for (const c of l) { const m = (k) => { const q = new RegExp(' ' + k + '(-?[\\d.]+)').exec(c); return q ? +q[1] : null; }; if (c.startsWith('G1')) { x = m('X') ?? x; y = m('Y') ?? y; z = m('Z') ?? z; } if (c === 'G4 P4000') stops.push([x, y, z]); }
     const use = aim ? stops.filter((_, i) => [6, 7, 8, 11, 12, 13, 16, 17, 18].includes(i)) : stops;
     const cross = (dx, dy) => (u, v) => { const a = u + dx, b = v + dy; return (Math.abs(a) < 5 && Math.abs(b) < 0.4) || (Math.abs(a) < 0.4 && Math.abs(b) < 5) ? 0.8 : null; };
     const shots = use.map((s, i) => toJpeg(scene.render(aim ? cross(s[0] - 175, s[1] - 175) : scene.paLine((pa[Math.floor(i / 2)] - w.right) / 0.05, i % 2), { seed: i + 1, spot: [0.5, 0.62] })));

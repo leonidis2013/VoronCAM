@@ -94,9 +94,10 @@ async function confirmMe() {
 
 /* ---------- frame ---------- */
 function shell() {
-  root.innerHTML = `<header><a class="brand" href="${PANEL ? "#" : "/"}"><img src="/logo.svg" alt=""><span>Voron<i>CAM</i></span></a><nav>${[['live', 'Live'], ['prints', 'Prints'], ['trends', 'Trends']].concat(PANEL ? [] : [['tuning', 'Tuning'], ['settings', 'Settings']]).map(([k, t]) => `<button data-tab="${k}">${ic[k]}<span>${t}</span></button>`).join('')}</nav><div class="grow"></div><div id="top" class="row"></div><button class="icon" data-theme-btn title="Light, dark or automatic" aria-label="Change theme">${ic.theme}</button>${PANEL ? '' : `<button class="icon" data-out title="Sign out" aria-label="Sign out">${ic.out}</button>`}</header><main id="main"></main>`;
+  root.innerHTML = `<header><a class="brand" href="${PANEL ? "#" : "/"}"><img src="/logo.svg" alt=""><span>Voron<i>CAM</i></span></a><nav>${[['live', 'Live'], ['prints', 'Prints'], ['trends', 'Trends']].concat(PANEL ? [] : [['tuning', 'Tuning'], ['settings', 'Settings']]).map(([k, t]) => `<button data-tab="${k}">${ic[k]}<span>${t}</span></button>`).join('')}</nav><div class="grow"></div><div id="top" class="row"></div><button class="icon" data-help title="Help" aria-label="Help"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.300 9.200a2.800 2.800 0 1 1 4 2.700c-.9.400-1.300 1-1.300 2M12 16.800v.1"/></svg></button><button class="icon" data-theme-btn title="Light, dark or automatic" aria-label="Change theme">${ic.theme}</button>${PANEL ? '' : `<button class="icon" data-out title="Sign out" aria-label="Sign out">${ic.out}</button>`}</header><main id="main"></main>`;
   $$('[data-tab]').forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   if (!PANEL) $('[data-out]').onclick = () => tryIt(async () => { await call('/api/auth/logout', {}); gate(); });
+  $('[data-help]').onclick = () => openHelp(tab);
   $('[data-theme-btn]').onclick = () => { let p = 'auto'; try { p = localStorage.getItem('vc-theme') || 'auto'; } catch (e) { /* none */ } const n = { auto: 'light', light: 'dark', dark: 'auto' }[p]; try { localStorage.setItem('vc-theme', n); } catch (e) { /* none */ } vcTheme(); toast({ auto: 'Theme follows this device', light: 'White and teal', dark: 'Dark gray and teal' }[n]); };
   go(tab); poll();
 }
