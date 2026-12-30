@@ -1,0 +1,39 @@
+# docker compose up -d, then open http://<this machine>:8080
+# The setup code for the first login is in the log: docker logs voroncam
+services:
+  voroncam:
+    container_name: voroncam
+    image: ghcr.io/leonidis2013/voroncam:latest
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 40s
+    depends_on:
+      - voroncam-detector
+    ports:
+      - '8080:8080'
+    environment:
+      TZ: America/Chicago
+      # keeps the encryption key off the volume (keep a copy somewhere safe):
+      # VORONCAM_MASTER_KEY: 'a long random value'
+    volumes:
+      - voroncam-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  voroncam-detector:
+    container_name: voroncam-detector
+    image: ghcr.io/leonidis2013/voroncam-detector:latest
+    pull_policy: always
+    restart: unless-stopped
+    volumes:
+      - voroncam-models:/models
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  voroncam-data:
+  voroncam-models:

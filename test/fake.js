@@ -1,0 +1,97 @@
+/* A pretend printer with two cameras, plus a pretend detector, vision model and Home Assistant. */
+'use strict';
+const http = require('http');
+const { execFileSync } = require('child_process');
+const crypto = require('crypto');
+const con = require('./console.json');
+
+const paint = (vf, src = 'color=c=0x1c2326:s=1280x720') => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', src, '-frames:v', '1', '-vf', vf, '-q:v', '4', '-f', 'mjpeg', 'pipe:1'], { maxBuffer: 1e8 });
+const R = (x, y, w, h, c) => `drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=${c}:t=fill`;
+function pictures() {
+  const over = [], noz = [];
+  for (let i = 0; i < 8; i++) {
+    const x = 380 + Math.round(180 * Math.sin(i * 0.8));
+    over.push(paint([R(0, 0, 1280, 60, '0x3a4448'), R(120, 420, 1040, 300, '0x2c3437'), ...[0, 1, 2, 3, 4].flatMap((k) => [R(120, 440 + k * 50, 1040, 2, '0x3d484c'), R(200 + k * 220, 420, 2, 300, '0x3d484c')]), R(450, 470, 130, 60, '0x25a69a'), R(640, 470, 130, 60, '0x25a69a'), R(830, 470, 130, 60, '0x25a69a'), R(0, 250, 1280, 26, '0x778488'), R(x, 170, 130, 250, '0x4aa8dc'), R(x + 30, 200, 70, 70, '0x10181b'), R(x + 52, 420, 26, 40, '0xd9b25f')].join(',') + ',noise=alls=6:allf=t'));
+    noz.push(paint([R(0, 300, 1280, 420, '0x39474a'), ...Array.from({ length: 16 }, (_, k) => R(0, 310 + k * 26 + (i % 4) * 5, 1280, 9, '0x5c7074')), R(180, 0, 680, 200, '0xb98f3a'), ...Array.from({ length: 22 }, (_, k) => R(190 + k * 30, 0, 9, 195, '0xe6c878')), R(440, 200, 160, 70, '0x6d5a2c'), R(490, 270, 60, 34, '0x3b3018'), R(0, 300, 500, 10, '0x7ff0e0')].join(',') + ',noise=alls=5:allf=t'));
+  }
+  const tangle = Array.from({ length: 90 }, (_, k) => R(420 + (k * 97) % 420, 330 + (k * 53) % 190, k % 2 ? 60 : 4, k % 2 ? 4 : 50, k % 3 ? '0x8fd8d0' : '0xd6f5f1')).join(',');
+  const fail = over.map((b) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'mjpeg', '-i', 'pipe:0', '-vf', tangle, '-f', 'mjpeg', 'pipe:1'], { input: b, maxBuffer: 1e8 }));
+  const blob = noz.map((b) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'mjpeg', '-i', 'pipe:0', '-vf', R(300, 60, 480, 300, '0x25a69a'), '-f', 'mjpeg', 'pipe:1'], { input: b, maxBuffer: 1e8 }));
+  return { over, noz, fail, blob };
+}
+const json = (res, o, c) => { res.writeHead(c || 200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+const read = (req) => new Promise((ok) => { const b = []; req.on('data', (d) => b.push(d)); req.on('end', () => ok(Buffer.concat(b))); });
+const listen = (h) => new Promise((ok) => { const s = http.createServer(h); s.listen(0, '127.0.0.1', () => ok(s)); });
+
+async function world({ rate = 1 } = {}) {
+  const pics = pictures(), w = { pics, calls: [], notes: [], states: {}, p: 0, answers: { overview: { status: 'ok', issue: 'none' }, layer1: { adhesion: 'good', blob: false }, nozzle: { flow: 'flowing', blob: false }, bed: { bed: 'clear' } }, overSet: 'over', nozSet: 'noz', camsOn: true, asked: [] };
+  const names = [['CUBE_ID_0', 90, 175], ['CUBE_ID_1', 175, 175], ['CUBE_ID_2', 260, 175]];
+  const job = w.job = { state: 'standby', filename: '', total: 0, print: 0, used: 0, z: 0.2, t: 0, excluded: [], klippy: 'ready', msg: '', retries: 100 };
+  let last = Date.now();
+  const tick = setInterval(() => {
+    const dt = (Date.now() - last) / 1000 * rate; last = Date.now();
+    if (['printing', 'paused'].includes(job.state)) job.total += dt;
+    if (job.state === 'printing' && job.total > 4) { job.print += dt; job.used += dt * 12; job.retries += 3; job.z = 0.2 + 0.2 * Math.floor(job.print / (w.layerSec || 12)); if (job.used >= 3000) { job.used = 3000; job.state = 'complete'; } }
+  }, 100);
+  w.start = (f) => { Object.assign(job, { state: 'printing', filename: f || 'Cable clips_ASA_4m.gcode', total: 0, print: 0, used: 0, z: 0.2, excluded: [], begun: Date.now() / 1000 }); };
+  const status = () => {
+    const t = Date.now() / 1000, on = job.state === 'printing' && job.print > 0, a = job.print;
+    return {
+      webhooks: { state: job.klippy, state_message: job.msg || 'Printer is ready' },
+      print_stats: { filename: job.filename, total_duration: job.total, print_duration: job.print, filament_used: job.used, state: job.state, message: '', info: { total_layer: null, current_layer: null } },
+      virtual_sdcard: { progress: job.used / 3000 }, extruder: { temperature: 250 + Math.sin(t) * 0.4, target: job.state === 'standby' ? 0 : 250, power: 0.33, pressure_advance: 0.03 }, heater_bed: { temperature: 110 + Math.sin(t / 3) * 0.1, target: job.state === 'standby' ? 0 : 110, power: 0.21 },
+      'temperature_sensor EBB_NTC': { temperature: 58 + Math.sin(t / 9) }, 'temperature_sensor MCU': { temperature: 41 },
+      motion_report: { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
+      gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_maximum: [350, 350, 340, 0] },
+      system_stats: { sysload: 1.1, memavail: 3300000 }, mcu: { last_stats: { bytes_retransmit: 9, bytes_invalid: 0, mcu_awake: 0.01 } }, 'canbus_stats EBBCan': { rx_error: 0, tx_error: 0, tx_retries: job.retries },
+      exclude_object: { objects: names.map(([name, x, y]) => ({ name, center: [x, y], polygon: [[x - 22, y - 22], [x + 22, y - 22], [x + 22, y + 22], [x - 22, y + 22]] })), excluded_objects: job.excluded, current_object: on ? names[Math.floor(a / 5) % 3][0] : null },
+      bed_mesh: { profile_name: 'adaptive', mesh_min: [68, 150], mesh_max: [282, 200], probed_matrix: [[0.021, 0.024, 0.039, 0.051], [-0.006, -0.004, 0.011, 0.026], [-0.011, -0.006, 0.011, 0.016], [-0.009, -0.004, 0.011, 0.011]] },
+      'gcode_macro CHANGE_FILAMENT': {}, 'gcode_macro PRINT_START': {},
+    };
+  };
+  const stream = (req, res, pick) => {
+    res.writeHead(200, { 'content-type': 'multipart/x-mixed-replace;boundary=b' }); let i = 0;
+    const t = setInterval(() => { if (!w.camsOn) return; const l = pick(), f = l[i++ % l.length]; res.write('--b\r\nContent-Type: image/jpeg\r\nContent-Length: ' + f.length + '\r\n\r\n'); res.write(f); res.write('\r\n'); }, 200); res.on('close', () => clearInterval(t));
+  };
+  w.printer = await listen(async (req, res) => {
+    const u = new URL(req.url, 'http://x'), p = u.pathname;
+    if (p === '/cam1') return stream(req, res, () => pics[w.overSet]); if (p === '/cam2') return stream(req, res, () => pics[w.nozSet]);
+    if (p === '/printer/objects/list') return json(res, { result: { objects: Object.keys(status()) } });
+    if (p === '/printer/objects/query') { const s = status(), o = {}; for (const [k, v] of u.searchParams) if (s[k]) o[k] = v ? Object.fromEntries(v.split(',').map((f) => [f, s[k][f]])) : s[k]; return json(res, { result: { status: o } }); }
+    if (p === '/server/info') return json(res, { result: { klippy_state: job.klippy } }); if (p === '/printer/info') return json(res, { result: { state_message: job.msg } });
+    if (p === '/server/webcams/list') return json(res, { result: { webcams: [{ name: 'Overview', enabled: true, stream_url: 'http://127.0.0.1:' + w.printer.address().port + '/cam1' }, { name: 'Nozzle', enabled: true, stream_url: 'http://127.0.0.1:' + w.printer.address().port + '/cam2' }] } });
+    if (p === '/server/files/metadata') return json(res, { result: { layer_height: 0.2, first_layer_height: 0.2, layer_count: 20, object_height: 4, estimated_time: 240, filament_total: 3000, filament_weight_total: 7.4, filament_type: 'ASA', filament_name: 'Test ASA', slicer: 'OrcaSlicer' } });
+    if (p === '/server/gcode_store') { const t0 = con[0].time; return json(res, { result: { gcode_store: con.map((l) => ({ ...l, time: (job.begun || 0) + Math.min(3.9, (l.time - t0) / 300) })) } }); }
+    if (p === '/server/files/logs/klippy.log') { res.writeHead(200); return res.end('x'.repeat(5000) + 'MCU shutdown: Timer too close\n'); }
+    if (req.method === 'POST') {
+      const b = JSON.parse((await read(req)).toString() || '{}'); w.calls.push(p + (b.script ? ' ' + b.script : ''));
+      if (p.endsWith('/pause')) job.state = 'paused'; if (p.endsWith('/resume')) job.state = 'printing'; if (p.endsWith('/cancel')) job.state = 'cancelled';
+      if (/^EXCLUDE_OBJECT NAME=/.test(b.script || '')) job.excluded.push(b.script.split('=')[1]); if (b.script === 'CHANGE_FILAMENT') job.state = 'paused';
+      return json(res, { result: 'ok' });
+    }
+    json(res, { error: { message: 'Not Found' } }, 404);
+  });
+  w.detector = await listen(async (req, res) => { if (req.url === '/health') return json(res, { ready: true, device: 'CPU' }); const b = await read(req); if (b[0] !== 0xff) return json(res, { error: 'no jpeg' }, 400); json(res, { detections: w.p > 0.08 ? [{ conf: w.p, box: w.box || [0.7, 0.7, 0.15, 0.12] }] : [], p: w.p, ms: 5 }); });
+  w.jetson = await listen(async (req, res) => {
+    if (req.url === '/v1/models') return json(res, { data: [{ id: 'qwen3-vl:4b-instruct' }, { id: 'other' }] });
+    const b = JSON.parse((await read(req)).toString()), k = b.response_format.json_schema.name; w.asked.push(k); if (!b.messages[0].content[1].image_url.url.startsWith('data:image/jpeg;base64,/9j/')) return json(res, { error: 'no picture' }, 400);
+    if (w.visionDown) return json(res, { error: { message: 'out of memory' } }, 500);
+    json(res, { choices: [{ message: { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) } }] });
+  });
+  w.ha = await listen(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer ha-token') return json(res, {}, 401); const b = await read(req);
+    if (req.url === '/api/services') return json(res, [{ domain: 'notify', services: { mobile_app_phone: {}, persistent_notification: {} } }]);
+    if (req.url.startsWith('/api/services/notify/')) w.notes.push(JSON.parse(b)); if (req.url.startsWith('/api/states/')) w.states[req.url.slice(12)] = JSON.parse(b).state; json(res, {});
+  });
+  // just enough WebSocket for Home Assistant's events
+  const socks = []; w.ha.on('upgrade', (req, s) => {
+    s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64') + '\r\n\r\n');
+    const send = (o) => { const d = Buffer.from(JSON.stringify(o)); s.write(Buffer.concat([Buffer.from(d.length < 126 ? [0x81, d.length] : [0x81, 126, d.length >> 8, d.length & 255]), d])); }; send({ type: 'auth_required' });
+    s.on('error', () => {}); s.on('data', (d) => { let n = d[1] & 127, o = 2; if (n === 126) { n = d.readUInt16BE(2); o = 4; } const m = d.subarray(o, o + 4), t = Buffer.from(d.subarray(o + 4, o + 4 + n).map((x, i) => x ^ m[i % 4])).toString(); if (t.includes('"auth"')) send({ type: t.includes('ha-token') ? 'auth_ok' : 'auth_invalid' }); if (t.includes('subscribe_events')) w.subscribed = true; }); socks.push(send);
+  });
+  w.press = (action) => socks.forEach((f) => f({ id: 1, type: 'event', event: { data: { action } } }));
+  w.url = (k) => 'http://127.0.0.1:' + w[k].address().port;
+  w.stop = () => { clearInterval(tick); for (const k of ['printer', 'detector', 'jetson', 'ha']) { w[k].close(); w[k].closeAllConnections(); } };
+  return w;
+}
+module.exports = { world };

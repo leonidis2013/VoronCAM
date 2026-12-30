@@ -1,0 +1,59 @@
+name: Docker images
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm test
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { name: voroncam, context: ., title: VoronCAM }
+          - { name: voroncam-detector, context: ml, title: VoronCAM detector }
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: echo "v=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # amd64 for TrueNAS or a PC, arm64 for a Raspberry Pi or Jetson
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/leonidis2013/${{ matrix.name }}:latest
+            ghcr.io/leonidis2013/${{ matrix.name }}:${{ steps.ver.outputs.v }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.version=${{ steps.ver.outputs.v }}
+            org.opencontainers.image.source=https://github.com/leonidis2013/VoronCAM

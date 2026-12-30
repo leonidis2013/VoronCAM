@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="VoronCAM">
+  <defs>
+    <linearGradient id="r" x1="8" y1="6" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop stop-color="#5ff0de"/><stop offset=".55" stop-color="#17b3a3"/><stop offset="1" stop-color="#0a6f67"/></linearGradient>
+    <linearGradient id="g" x1="32" y1="10" x2="32" y2="54" gradientUnits="userSpaceOnUse"><stop stop-color="#2b3033"/><stop offset="1" stop-color="#121516"/></linearGradient>
+    <linearGradient id="n" x1="22" y1="0" x2="42" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color="#fff"/><stop offset="1" stop-color="#b9c9c8"/></linearGradient>
+    <clipPath id="c"><circle cx="32" cy="32" r="21.5"/></clipPath>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="url(#r)"/>
+  <circle cx="32" cy="32" r="22.5" fill="url(#g)"/>
+  <g stroke="#0c2f2c" stroke-width="2.2" stroke-linecap="round" opacity=".55">
+    <path d="M32 2.8v5.4M57.3 17.4l-4.7 2.7M57.3 46.6l-4.7-2.7M32 61.2v-5.4M6.700 46.600l4.700-2.700M6.700 17.400l4.700 2.700"/>
+  </g>
+  <g clip-path="url(#c)">
+    <path d="M5 42.500h27" stroke="#5ff0de" stroke-width="3.600" stroke-linecap="round"/>
+    <path d="M5 47.300h54M5 52.100h54" stroke="#17b3a3" stroke-width="3.600"/>
+    <path d="M22.500 9h19v14.500l-6.200 9.500v5h-6.600v-5l-6.200-9.500z" fill="url(#n)"/>
+    <path d="M22.500 18.200h19v2.600h-19z" fill="#17b3a3"/>
+    <circle cx="32" cy="42.300" r="2.900" fill="#d9fffa"/>
+  </g>
+  <path d="M15.500 24a18.500 18.500 0 0 1 5-7.300" stroke="#fff" stroke-width="2.200" stroke-linecap="round" fill="none" opacity=".75"/>
+</svg>
