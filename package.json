@@ -1,6 +1,6 @@
 {
   "name": "voroncam",
-  "version": "2026.1.0",
+  "version": "2026.2.0",
   "description": "Self-hosted print monitor for Klipper printers: AI failure detection, first layer and run-out checks, recording and print reports",
   "main": "server.js",
   "scripts": { "start": "node server.js", "demo": "node test/demo.js", "test": "node test/run.js" },

@@ -13,6 +13,7 @@ const Library = require('./lib/library');
 const Notify = require('./lib/notify');
 const image = require('./lib/image');
 const { Monitor } = require('./lib/monitor');
+const channels = require('./lib/channels');
 const { SmallFeed } = require('./lib/cameras');
 
 const VERSION = fs.readFileSync(path.join(__dirname, 'VERSION'), 'utf8').trim();
@@ -31,7 +32,7 @@ function build() {
   const store = Store.open(DATA);
   const auth = Auth.create(store);
   const printer = Moonraker.create(() => store.cfg.printer.url, () => store.secret('moonrakerKey'));
-  const ai = Ai.create(store), library = Library.open(store);
+  const ai = Ai.create(store, log), library = Library.open(store);
   const monitor = new Monitor({ store, printer, ai, library, log });
   const notify = Notify.create(store, { action: (id, what, who) => monitor.answer(id, what, who).catch((e) => log('button on the phone: ' + e.message)) }, log);
   monitor.notify = notify;
@@ -77,18 +78,28 @@ function start(port) {
     const s = fs.createReadStream(file, { start: a, end: b }); s.on('error', () => res.destroy()); res.on('close', () => s.destroy()); s.pipe(res);
   }
 
-  let viewers = 0;
+  const small = (req) => /Mobi/.test(req.headers['user-agent'] || '');
+  /*
+   * The live picture: one request for one picture. The page asks for the next one when it has shown the
+   * last, so a slow phone simply gets fewer, and nothing stays open when someone leaves the page.
+   */
   const smallFeeds = Object.fromEntries(Object.entries(monitor.cams).map(([k, c]) => [k, new SmallFeed(c, (f) => image.jpeg(f, {}, 800, 7))]));
-  function live(req, res, id, fps, small, allowed) {
-    const cam = monitor.cams[id], feed = small ? smallFeeds[id] : cam;
+  let waiting = 0;
+  async function frame(req, res, id, after, small) {
+    const cam = monitor.cams[id];
     if (!cam || !cam.configured) throw new Bad('That camera is not set up', 404);
-    if (viewers >= 8) throw new Bad('Too many people are watching', 429);
-    viewers++; const why = 'view' + crypto.randomBytes(4).toString('hex'); let last = 0, open = true;
-    res.writeHead(200, { 'content-type': 'multipart/x-mixed-replace; boundary=vcframe', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-    const send = (f) => { const n = Date.now(); if (n - last < 1000 / fps - 15 || res.writableLength > 2 * 1048576) return; last = n; res.write('--vcframe\r\ncontent-type: image/jpeg\r\ncontent-length: ' + f.length + '\r\n\r\n'); res.write(f); res.write('\r\n'); };
-    cam.want(why, 20e3); const t = setInterval(() => { cam.want(why, 20e3); if (!allowed()) res.end(); }, 8000);
-    feed.on('frame', send); if (!small && cam.fresh()) send(cam.frame);
-    res.on('close', () => { if (!open) return; open = false; viewers--; clearInterval(t); feed.off('frame', send); cam.wants.delete(why); });
+    cam.want('view', 25e3);
+    if (!cam.frame || cam.count === after) { // wait for the next one, but not forever
+      if (waiting > 60) throw new Bad('Too many people are watching', 429);
+      waiting++; const gone = new Promise((r) => res.on('close', r));
+      try { await Promise.race([cam.next(8000).catch(() => {}), gone]); } finally { waiting--; }
+      if (res.destroyed) return;
+    }
+    const age = Date.now() - cam.at;
+    if (!cam.frame || age > 600e3) throw new Bad(cam.error || 'The camera is starting', 503);
+    if (cam.count === after) { res.writeHead(204, { 'x-age': String(age), 'cache-control': 'no-store' }); return res.end(); }
+    const p = small ? await smallFeeds[id].get() : { n: cam.count, frame: cam.frame };
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': p.frame.length, 'cache-control': 'no-store', 'x-frame': String(p.n), 'x-age': String(age) }); res.end(p.frame);
   }
 
   const slim = (p) => ({ id: p.id, file: p.file, started: p.started, ended: p.ended, status: p.status, duration: p.duration, material: p.material, filament: p.filament, layer: p.layer, layers: p.meta && p.meta.layer_count, alerts: (p.alerts || []).filter((a) => a.check !== 'camera').length, warnings: ((p.perf && p.perf.notes) || []).filter((n) => n.good === false).length, keep: p.keep, note: p.note, cause: p.cause, bytes: p.bytes, video: !!(p.parts && p.parts.length), timelapse: !!p.timelapse, ready: !!p.ready, thumb: !!library.file(p.id, 'thumb.jpg') });
@@ -129,6 +140,32 @@ function start(port) {
     if (!store.cfg.updates.check) { update = { latest: '', at: 0 }; return; }
     try { const r = await fetch('https://raw.githubusercontent.com/leonidis2013/VoronCAM/main/VERSION', { signal: AbortSignal.timeout(8000) }); const v = (await r.text()).trim(); if (r.ok && /^\d{4}\.\d{2}\.\d{2}$/.test(v)) update = { latest: v, at: Date.now() }; } catch (e) { /* offline */ }
   }
+  /*
+   * Testing the vision AI can take minutes the first time, longer than a web request should. So it runs
+   * by itself and the page asks how far it is.
+   */
+  let tryout = null;
+  function tryVision(cam) {
+    if (tryout && tryout.running) return tryout;
+    const t = tryout = { running: true, cam, stage: 'Taking a picture', from: Date.now(), text: '', error: '', pic: '' };
+    (async () => {
+      await ai.ensure(true); const q = ai.pullView(); if (q) throw new Error(q.active ? 'The model is downloading first. Test again when it is done.' : q.error);
+      const pic = await image.jpeg(await monitor.cams[cam].next(10000), store.cfg.cameras[cam], cam === 'nozzle' ? 768 : 896); t.pic = 'data:image/jpeg;base64,' + pic.toString('base64');
+      let mem = null; try { mem = await ai.memory(); } catch (e) { /* not Ollama, or an old one */ }
+      if (mem && !mem.loaded) { t.stage = 'Loading the model into the Jetson\'s memory. The first time takes a while'; t.others = mem.others; await ai.warm(); }
+      t.stage = 'The Jetson is looking at the picture'; const t1 = Date.now();
+      const v = await ai.ask(cam === 'nozzle' ? 'nozzle' : 'overview', pic, { layer: 0, patience: 240e3 }, { urgent: 5, maxAge: 240e3 });
+      try { mem = await ai.memory(); } catch (e) { /* the same */ }
+      const s = (Date.now() - t1) / 1000, slow = s > 25;
+      t.ok = !slow; t.gpu = mem ? mem.gpu : null;
+      t.text = (cam === 'nozzle' ? 'Plastic flow: ' + v.flow + (v.blob ? ', blob on the nozzle' : '') : 'Print: ' + v.status) + ', ' + Math.round(v.confidence * 100) + '% sure. ' + v.reason;
+      t.speed = 'Answered in ' + s.toFixed(1) + ' s' + (t.gpu === null ? '.' : ', ' + (t.gpu >= 99 ? 'fully on the GPU.' : t.gpu <= 1 ? 'on the CPU only.' : t.gpu + '% on the GPU.'));
+      if (t.gpu !== null && t.gpu < 50) t.advice = 'Ollama is not using the Jetson\'s GPU. Restart it with JETSON_JETPACK=6 in its environment, then test again. The guide on GitHub has the steps.';
+      else if (slow) t.advice = 'That is too slow to follow a first layer.' + (mem && mem.others && mem.others.length ? ' ' + mem.others.join(', ') + ' is in the Jetson\'s memory too.' : '') + ' Try qwen3-vl:2b-instruct.';
+    })().catch((e) => { t.error = e.message + (/too long/.test(e.message) ? '. Check on the Jetson with "ollama ps" that the model runs on the GPU, or try a smaller model.' : ''); }).finally(() => { t.running = false; t.seconds = Math.round((Date.now() - t.from) / 1000); });
+    return t;
+  }
+
   const jobs = new Map(); // replays that look at the video again
 
   async function api(req, res, p, url) {
@@ -150,7 +187,7 @@ function start(port) {
     const wall = req.headers.authorization || url.searchParams.has('t') ? auth.panel(req, url) : null;
     const me = wall ? null : auth.session(req);
     if (!me && !wall) throw new Bad('Sign in first', 401);
-    if (wall && !(wall.ticket ? !post && /^\/api\/(cam|media)\//.test(p) : /^\/api\/(state|panel|bed|control|prints|stats|cam\/.+|media\/.+|alert\/.+)$/.test(p) || (!post && /^\/api\/print\/[^/]+(\/(readings|checks|console|replay))?$/.test(p)))) throw new Bad('A panel cannot do that. Use VoronCAM on a phone or computer.', 403);
+    if (wall && !(wall.ticket ? !post && /^\/api\/(cam|media)\//.test(p) : /^\/api\/(state|panel|pens|live-values|bed|control|prints|stats|cam\/.+|media\/.+|alert\/.+)$/.test(p) || (!post && /^\/api\/print\/[^/]+(\/(readings|series|checks|console|replay))?$/.test(p)))) throw new Bad('A panel cannot do that. Use VoronCAM on a phone or computer.', 403);
     if (p === '/api/panel') return json(res, { ticket: wall ? wall.newTicket() : '', bed: [store.cfg.printer.bedX, store.cfg.printer.bedY], cameras: { overview: store.cfg.cameras.overview, nozzle: store.cfg.cameras.nozzle } });
 
     if (p === '/api/state') return json(res, Object.assign({ version: VERSION, update: update.latest && update.latest > VERSION ? update.latest : '' }, monitor.view()));
@@ -179,6 +216,7 @@ function start(port) {
         const o = JSON.parse(was).nozzle, n = store.cfg.cameras.nozzle; if (o.rotate !== n.rotate || o.flipH !== n.flipH || o.flipV !== n.flipV || o.stream !== n.stream) { fs.rmSync(monitor.refFile, { force: true }); monitor.ref = null; }
         monitor.names = null;
       }
+      if (x.ai || (b.secrets && b.secrets.aiKey)) ai.ensure(true).catch(() => {}); // fetches the chosen model if it is missing
       return json(res, { ok: true, cfg: store.cfg, secrets: store.hasSecrets() });
     }
     if (p === '/api/find' && post) { // asks the printer for its cameras and bed
@@ -192,11 +230,17 @@ function start(port) {
       const w = p.slice(10);
       if (w === 'detector') { await ai.detectorHealth(); const pic = await image.jpeg(await monitor.cams.overview.next(), store.cfg.cameras.overview, 1280); const d = await ai.detect(pic); return json(res, { ok: true, text: 'Working (' + d.ms + ' ms). Current score: ' + Math.round(d.p * 100) + '%' }); }
       if (w === 'models') return json(res, { ok: true, models: await ai.models() });
-      if (w === 'vision') { const v = await ai.ask('overview', await image.jpeg(await monitor.cams.overview.next(), store.cfg.cameras.overview, 896), { layer: 0 }, { urgent: 5, maxAge: 90e3 }); return json(res, { ok: true, text: 'Answered in ' + (v.ms / 1000).toFixed(1) + ' s: ' + v.status + '. ' + v.reason }); }
-      if (w === 'nozzle') { const v = await ai.ask('layer1', await image.jpeg(await monitor.cams.nozzle.next(), store.cfg.cameras.nozzle, 768), null, { urgent: 5, maxAge: 90e3 }); return json(res, { ok: true, text: 'Answered in ' + (v.ms / 1000).toFixed(1) + ' s: ' + v.adhesion.replace('_', ' ') + '. ' + v.reason }); }
+      if (w === 'model') { await ai.ensure(true); return json(res, { ok: true, pull: ai.pullView() }); }
+      if (w === 'vision' || w === 'nozzle') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); return json(res, tryVision(w === 'nozzle' ? 'nozzle' : 'overview')); }
       if (w === 'phones') return json(res, { ok: true, services: await notify.services() });
       if (w === 'alert') { let pic = null; try { pic = await image.jpeg(await monitor.cams.overview.next(5000), store.cfg.cameras.overview, 768); } catch (e) { /* without a picture */ } const r = await notify.send({ id: crypto.randomBytes(6).toString('hex'), level: 1, title: 'VoronCAM test', text: 'Alerts reach this phone.', picture: pic, buttons: [] }); if (!r.sent) throw new Bad(r.failed[0] || 'No way to send alerts is set up yet'); return json(res, { ok: true, text: 'Sent' }); }
       throw new Bad('Not found', 404);
+    }
+    if (p === '/api/test/progress') return json(res, Object.assign({}, tryout, tryout && tryout.running ? { seconds: Math.round((Date.now() - tryout.from) / 1000) } : {}));
+    if (p === '/api/pens') return json(res, { pens: monitor.channels(), graphs: store.cfg.graphs });
+    if (p === '/api/live-values') {
+      const k = (url.searchParams.get('keys') || '').split(',').filter(channels.validKey).slice(0, 80), from = +url.searchParams.get('from') || 0;
+      const rows = monitor.ring.filter((x) => x.t > from); return json(res, { now: Date.now(), series: channels.series(k, [], rows, 1200) });
     }
     if (p === '/api/bed' && post) return json(res, await monitor.lookAtBed());
     if (p === '/api/nozzle-view' && post) { await monitor.setRef(); return json(res, { ok: true }); }
@@ -209,7 +253,7 @@ function start(port) {
     }
     let m;
     if ((m = /^\/api\/alert\/([a-f0-9]{12})\/(pause|fine|skip|close)$/.exec(p)) && post) return json(res, await monitor.answer(m[1], m[2], 'page').catch((e) => { throw new Bad(e.message, 409); }));
-    if ((m = /^\/api\/cam\/(overview|nozzle)$/.exec(p))) { const far = auth.client(req).remote || url.searchParams.has('small'); return live(req, res, m[1], far ? 3 : 8, far, () => (wall ? auth.panel(req, url) : auth.session(req))); }
+    if ((m = /^\/api\/cam\/(overview|nozzle)$/.exec(p))) return await frame(req, res, m[1], +(url.searchParams.get('after') || -1), auth.client(req).remote || url.searchParams.has('small'));
     if ((m = /^\/api\/cam\/(overview|nozzle)\.jpg$/.exec(p))) { const b = await image.jpeg(await monitor.cams[m[1]].next(), store.cfg.cameras[m[1]], 1280); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'no-store' }); return res.end(b); }
 
     if (p === '/api/prints') return json(res, { prints: library.list().map(slim), usage: library.usage(), max: store.cfg.record.maxGB });
@@ -224,6 +268,7 @@ function start(port) {
         library.save(pr); return json(res, { ok: true });
       }
       if (what === 'readings') return json(res, library.rows(pr.id, 'readings').concat(monitor.cur && monitor.cur.print === pr ? monitor.cur.tele : []));
+      if (what === 'series') { const k = (url.searchParams.get('keys') || '').split(',').filter(channels.validKey).slice(0, 80); return json(res, channels.series(k, library.rows(pr.id, 'readings').concat(monitor.cur && monitor.cur.print === pr ? monitor.cur.tele : []), library.rows(pr.id, 'values'), small(req) ? 500 : 1200)); }
       if (what === 'checks') return json(res, library.rows(pr.id, 'checks').map((r) => { delete r.boxes; return r; }));
       if (what === 'console') return json(res, library.rows(pr.id, 'console'));
       if (what === 'log') { const f = path.join(library.dirOf(pr.id), 'klippy-tail.log'); if (!fs.existsSync(f)) throw new Bad('No log was saved', 404); return sendFile(req, res, f, 'text/plain; charset=utf-8', { 'content-disposition': 'attachment; filename="klippy-' + pr.id + '.log"' }); }
@@ -271,13 +316,13 @@ function start(port) {
   const timers = [
     setInterval(() => { auth.checkReset(); notify.listen(); }, 8000),
     setInterval(() => { const v = monitor.view(), worst = Object.entries(v.checks).sort((a, b) => b[1].risk - a[1].risk)[0], pr = v.print; notify.sensors({ status: v.printer.status, file: pr && pr.file, layer: pr && pr.layer, progress: pr ? Math.round(pr.progress) : 0, risk: pr && worst ? Math.round(worst[1].risk / 5) * 5 : 0, reason: v.alerts[0] ? v.alerts[0].title : '', problem: v.alerts.length > 0, bed: v.printer.bed }); }, 5000),
-    setInterval(() => { ai.detectorHealth().catch(() => {}); if (ai.hasVision && !monitor.cur) ai.models().then(() => { if (ai.status.vision.ok === false) ai.status.vision = { ok: true, error: '', ms: 0, at: Date.now() }; }, (e) => { ai.status.vision = { ok: false, error: e.message, ms: 0, at: Date.now() }; }); }, 30000),
+    setInterval(() => { ai.detectorHealth().catch(() => {}); if (ai.hasVision) ai.ensure().catch(() => {}); if (ai.hasVision && !monitor.cur && !ai.pullView()) ai.models().then(() => { if (ai.status.vision.ok === false) ai.status.vision = { ok: true, error: '', ms: 0, at: Date.now() }; }, (e) => { ai.status.vision = { ok: false, error: e.message, ms: 0, at: Date.now() }; }); }, 30000),
     setInterval(checkUpdate, 12 * 3600e3),
   ];
   checkUpdate(); setTimeout(() => ai.detectorHealth().catch(() => {}), 3000).unref();
   monitor.start();
   server.listen(port, () => log('VoronCAM ' + VERSION + ' on port ' + server.address().port));
-  const stop = async () => { timers.forEach(clearInterval); notify.stop(); server.close(); server.closeAllConnections(); await monitor.stop(); };
+  const stop = async () => { timers.forEach(clearInterval); notify.stop(); ai.stop(); server.close(); server.closeAllConnections(); await monitor.stop(); };
   return Object.assign(app, { server, stop });
 }
 

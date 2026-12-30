@@ -24,7 +24,7 @@ const read = (req) => new Promise((ok) => { const b = []; req.on('data', (d) => 
 const listen = (h) => new Promise((ok) => { const s = http.createServer(h); s.listen(0, '127.0.0.1', () => ok(s)); });
 
 async function world({ rate = 1 } = {}) {
-  const pics = pictures(), w = { pics, calls: [], notes: [], states: {}, p: 0, answers: { overview: { status: 'ok', issue: 'none' }, layer1: { adhesion: 'good', blob: false }, nozzle: { flow: 'flowing', blob: false }, bed: { bed: 'clear' } }, overSet: 'over', nozSet: 'noz', camsOn: true, asked: [] };
+  const pics = pictures(), w = { pics, calls: [], notes: [], models: ['qwen3-vl:4b-instruct', 'other:latest'], pulls: [], vram: 100, loaded: false, used: new Set(), states: {}, p: 0, answers: { overview: { status: 'ok', issue: 'none' }, layer1: { adhesion: 'good', blob: false }, nozzle: { flow: 'flowing', blob: false }, bed: { bed: 'clear' } }, overSet: 'over', nozSet: 'noz', camsOn: true, streams: 0, asked: [] };
   const names = [['CUBE_ID_0', 90, 175], ['CUBE_ID_1', 175, 175], ['CUBE_ID_2', 260, 175]];
   const job = w.job = { state: 'standby', filename: '', total: 0, print: 0, used: 0, z: 0.2, t: 0, excluded: [], klippy: 'ready', msg: '', retries: 100 };
   let last = Date.now();
@@ -40,7 +40,7 @@ async function world({ rate = 1 } = {}) {
       webhooks: { state: job.klippy, state_message: job.msg || 'Printer is ready' },
       print_stats: { filename: job.filename, total_duration: job.total, print_duration: job.print, filament_used: job.used, state: job.state, message: '', info: { total_layer: null, current_layer: null } },
       virtual_sdcard: { progress: job.used / 3000 }, extruder: { temperature: 250 + Math.sin(t) * 0.4, target: job.state === 'standby' ? 0 : 250, power: 0.33, pressure_advance: 0.03 }, heater_bed: { temperature: 110 + Math.sin(t / 3) * 0.1, target: job.state === 'standby' ? 0 : 110, power: 0.21 },
-      'temperature_sensor EBB_NTC': { temperature: 58 + Math.sin(t / 9) }, 'temperature_sensor MCU': { temperature: 41 },
+      'temperature_sensor EBB_NTC': { temperature: 58 + Math.sin(t / 9) }, 'temperature_sensor MCU': { temperature: 41 }, 'temperature_sensor SoC': { temperature: 35 }, 'temperature_host SoC': { temperature: 35 }, fan: { speed: 0.3 },
       motion_report: { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
       gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_maximum: [350, 350, 340, 0] },
       system_stats: { sysload: 1.1, memavail: 3300000 }, mcu: { last_stats: { bytes_retransmit: 9, bytes_invalid: 0, mcu_awake: 0.01 } }, 'canbus_stats EBBCan': { rx_error: 0, tx_error: 0, tx_retries: job.retries },
@@ -50,8 +50,8 @@ async function world({ rate = 1 } = {}) {
     };
   };
   const stream = (req, res, pick) => {
-    res.writeHead(200, { 'content-type': 'multipart/x-mixed-replace;boundary=b' }); let i = 0;
-    const t = setInterval(() => { if (!w.camsOn) return; const l = pick(), f = l[i++ % l.length]; res.write('--b\r\nContent-Type: image/jpeg\r\nContent-Length: ' + f.length + '\r\n\r\n'); res.write(f); res.write('\r\n'); }, 200); res.on('close', () => clearInterval(t));
+    res.writeHead(200, { 'content-type': 'multipart/x-mixed-replace;boundary=b' }); let i = 0; w.streams++;
+    const t = setInterval(() => { if (!w.camsOn) return; const l = pick(), f = l[i++ % l.length]; res.write('--b\r\nContent-Type: image/jpeg\r\nContent-Length: ' + f.length + '\r\n\r\n'); res.write(f); res.write('\r\n'); }, 200); res.on('close', () => { clearInterval(t); w.streams--; }); w.cut = w.cut || new Set(); w.cut.add(res);
   };
   w.printer = await listen(async (req, res) => {
     const u = new URL(req.url, 'http://x'), p = u.pathname;
@@ -73,10 +73,21 @@ async function world({ rate = 1 } = {}) {
   });
   w.detector = await listen(async (req, res) => { if (req.url === '/health') return json(res, { ready: true, device: 'CPU' }); const b = await read(req); if (b[0] !== 0xff) return json(res, { error: 'no jpeg' }, 400); json(res, { detections: w.p > 0.08 ? [{ conf: w.p, box: w.box || [0.7, 0.7, 0.15, 0.12] }] : [], p: w.p, ms: 5 }); });
   w.jetson = await listen(async (req, res) => {
-    if (req.url === '/v1/models') return json(res, { data: [{ id: 'qwen3-vl:4b-instruct' }, { id: 'other' }] });
-    const b = JSON.parse((await read(req)).toString()), k = b.response_format.json_schema.name; w.asked.push(k); if (!b.messages[0].content[1].image_url.url.startsWith('data:image/jpeg;base64,/9j/')) return json(res, { error: 'no picture' }, 400);
+    if (req.url === '/v1/models') return json(res, { data: w.models.map((id) => ({ id })) });
+    if (req.url === '/api/version') return w.llamacpp ? json(res, {}, 404) : json(res, { version: '0.30.0' });
+    if (req.url === '/api/tags') return json(res, { models: w.models.map((name) => ({ name })) });
+    if (req.url === '/api/pull') {
+      const m = JSON.parse((await read(req)).toString()).model; w.pulls.push(m); res.writeHead(200, { 'content-type': 'application/x-ndjson' }); const say = (o) => res.write(JSON.stringify(o) + '\n');
+      say({ status: 'pulling manifest' }); if (/^nope/.test(m)) { say({ error: 'pull model manifest: file does not exist' }); return res.end(); }
+      for (let i = 1; i <= 5; i++) { const l = JSON.stringify({ status: 'pulling abc', digest: 'sha256:abc', total: 1000, completed: i * 200 }) + '\n'; res.write(l.slice(0, 20)); await new Promise((r) => setTimeout(r, 250)); res.write(l.slice(20)); }
+      if (/^cut/.test(m)) return res.end(); w.models.push(m); say({ status: 'success' }); return res.end();
+    }
+    if (req.url === '/api/ps') return json(res, { models: w.loaded ? [{ name: 'qwen3-vl:4b-instruct', size: 100, size_vram: w.vram }] : [] });
+    if (req.url === '/api/generate') { await new Promise((r) => setTimeout(r, 1200)); w.loaded = true; return json(res, { done: true }); }
+    const b = JSON.parse((await read(req)).toString()), own = req.url === '/api/chat', k = own ? Object.keys(b.format.properties).includes('status') ? 'overview' : b.format.properties.adhesion ? 'layer1' : b.format.properties.flow ? 'nozzle' : 'bed' : b.response_format.json_schema.name; w.asked.push(k); w.used.add(req.url);
+    if (!(own ? b.messages[0].images[0] : b.messages[0].content[1].image_url.url.slice(23)).startsWith('/9j/')) return json(res, { error: 'no picture' }, 400);
     if (w.visionDown) return json(res, { error: { message: 'out of memory' } }, 500);
-    json(res, { choices: [{ message: { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) } }] });
+    const say = { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) }; json(res, own ? { message: say, done: true } : { choices: [{ message: say }] });
   });
   w.ha = await listen(async (req, res) => {
     if (req.headers.authorization !== 'Bearer ha-token') return json(res, {}, 401); const b = await read(req);

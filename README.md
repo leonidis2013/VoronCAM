@@ -14,6 +14,7 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Skip one part** and keep the rest printing. VoronCAM suggests which one.
 - **Recording:** both cameras, searchable, with temperatures, flow, layers and alerts on one timeline. Timelapse included.
 - **Print performance:** gantry leveling, probe repeatability, bed mesh, temperatures, motion, electronics and timing for every print, and trends across prints.
+- **Your own graphs:** choose the pens, colors, scale and time in Settings, live and for recordings. Any number Klipper knows can be a pen.
 - **Crash context:** when Klipper stops, the video, readings and the end of `klippy.log` are kept.
 - **Alerts** through the Home Assistant app (buttons work from anywhere) and ntfy.
 - **Made for** computers, phones (add it to the Home Screen) and a wall panel.
@@ -31,16 +32,21 @@ The detector downloads its model (about 200 MB) once, on first start. On any oth
 
 ## Vision AI on a Jetson
 
-Any server that speaks the OpenAI format works. With Ollama:
+With Ollama there is nothing to prepare on the Jetson except that it listens on the network (`OLLAMA_HOST=0.0.0.0`). In **Settings > AI** enter `http://<your Jetson>:11434`, pick a model and press **Save**. If Ollama does not have the model yet, VoronCAM downloads it there and shows the progress. Then press **Test**.
 
-```bash
-ollama pull qwen3-vl:4b-instruct
-```
+Any other server that speaks the OpenAI format works too, but it must already have its model.
 
-Ollama must listen on the network (`OLLAMA_HOST=0.0.0.0`). Then in **Settings > AI** enter `http://<your Jetson>:11434`, press **List**, choose the model and press **Test**.
+| Model | Download | When |
+|---|---|---|
+| `qwen3-vl:4b-instruct` | 3.3 GB | Best place to start |
+| `qwen3-vl:2b-instruct` | 1.9 GB | Quicker, leaves room for other models, misses more |
+| `qwen2.5vl:3b` | 3.2 GB | If the first one does not run |
+| `gemma3:4b` | 3.3 GB | If the others keep getting the same thing wrong |
 
-- **Check that it uses the GPU:** run `ollama ps` during a test. If it says `100% CPU`, answers will be too slow. JetPack 7 users have reported this with Ollama's standard installer. Starting it with `JETSON_JETPACK=6` in its environment has helped some; building `llama.cpp` with CUDA and running `llama-server` also works here.
-- **Short of memory?** `qwen3-vl:2b-instruct` needs about 2 GB instead of 3.3 GB. Other models loaded at the same time share the same 8 GB.
+All fit a Jetson with 8 GB. Avoid models that think out loud before answering: they run out of time here.
+
+- **Check that it uses the GPU:** the test in Settings tells you, and how long an answer took. On the CPU, answers are too slow. JetPack 7 users have reported this with Ollama's standard installer. Starting it with `JETSON_JETPACK=6` in its environment has helped some (`sudo systemctl edit ollama`, add `[Service]` and `Environment="JETSON_JETPACK=6"`, then `sudo systemctl restart ollama`); building `llama.cpp` with CUDA and running `llama-server` also works here.
+- **Short of memory?** Other models loaded at the same time share the same 8 GB.
 - Without a vision AI, failed prints, blobs and camera problems are still watched. First layer, camera-based run-out and the bed check need it.
 
 ## Reaching it from outside
