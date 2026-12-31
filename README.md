@@ -13,6 +13,7 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Filament run-out:** uses a filament sensor if Klipper has one, and the nozzle camera.
 - **Nozzle blob or knocked camera:** compares the nozzle with its normal view. Needs no AI.
 - **Two levels:** choose what happens when it *looks like* it is going wrong, and when it *really has*: nothing, alert, alert and pause if you don't answer, or pause right away.
+- **What is going on:** `M117` and `RESPOND` messages from your macros, bed heating, homing, leveling and mesh, in one list with the alerts.
 - **Skip one part** and keep the rest printing. VoronCAM suggests which one.
 - **Recording:** both cameras, searchable, with temperatures, flow, layers and alerts on one timeline. Play it from 0.1× to 60×, or step picture by picture. More pictures a second during the first layer and while a check is worried. A timelapse of each camera.
 - **AI history:** every picture the vision AI looked at, what it said, which model, and how long it took, also when it gave no answer. Mark answers right or wrong.

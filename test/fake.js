@@ -64,6 +64,7 @@ async function world({ rate = 1 } = {}) {
       gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_maximum: [350, 350, 340, 0] },
       system_stats: { sysload: 1.1, memavail: 3300000 }, mcu: { last_stats: { bytes_retransmit: 9, bytes_invalid: 0, mcu_awake: 0.01 } }, 'canbus_stats EBBCan': { rx_error: 0, tx_error: 0, tx_retries: job.retries },
       exclude_object: { objects: names.map(([name, x, y]) => ({ name, center: [x, y], polygon: [[x - 22, y - 22], [x + 22, y - 22], [x + 22, y + 22], [x - 22, y + 22]] })), excluded_objects: job.excluded, current_object: on ? names[Math.floor(a / 5) % 3][0] : null },
+      display_status: { progress: 0, message: w.msg || null },
       bed_mesh: { profile_name: 'adaptive', mesh_min: [68, 150], mesh_max: [282, 200], probed_matrix: [[0.021, 0.024, 0.039, 0.051], [-0.006, -0.004, 0.011, 0.026], [-0.011, -0.006, 0.011, 0.016], [-0.009, -0.004, 0.011, 0.011]] },
       'gcode_macro _VORONCAM_SCAN': w.macro, 'gcode_macro CHANGE_FILAMENT': {}, 'gcode_macro PRINT_START': {},
     };
@@ -81,7 +82,7 @@ async function world({ rate = 1 } = {}) {
     if (p === '/server/info') return json(res, { result: { klippy_state: job.klippy } }); if (p === '/printer/info') return json(res, { result: { state_message: job.msg } });
     if (p === '/server/webcams/list') return json(res, { result: { webcams: [{ name: 'Overview', enabled: true, stream_url: 'http://127.0.0.1:' + w.printer.address().port + '/cam1' }, { name: 'Nozzle', enabled: true, stream_url: 'http://127.0.0.1:' + w.printer.address().port + '/cam2' }] } });
     if (p === '/server/files/metadata') return json(res, { result: { layer_height: 0.2, first_layer_height: 0.2, layer_count: 20, object_height: 4, estimated_time: 240, filament_total: 3000, filament_weight_total: 7.4, filament_type: 'ASA', filament_name: 'Test ASA', slicer: 'OrcaSlicer' } });
-    if (p === '/server/gcode_store') { const t0 = con[0].time; return json(res, { result: { gcode_store: con.map((l) => ({ ...l, time: (job.begun || 0) + Math.min(3.9, (l.time - t0) / 300) })) } }); }
+    if (p === '/server/gcode_store') { const t0 = con[0].time; return json(res, { result: { gcode_store: con.map((l) => ({ ...l, time: (job.begun || 0) + Math.min(3.9, (l.time - t0) / 300) })).concat(w.said || []) } }); }
     if (p === '/server/files/logs/klippy.log') { res.writeHead(200); return res.end('x'.repeat(5000) + 'MCU shutdown: Timer too close\n'); }
     if (p === '/server/files/upload') { const t = (await read(req)).toString(), n = /filename="([^"]+)"/.exec(t)[1], d = /name="path"\r\n\r\n([^\r]+)/.exec(t); w.files[(d ? d[1] + '/' : '') + n] = t.slice(t.indexOf('; VoronCAM'), t.lastIndexOf('\r\n--')); return json(res, { result: { item: {} } }, 201); }
     if (req.method === 'POST') {
