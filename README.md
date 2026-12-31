@@ -9,6 +9,7 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Failed prints:** a fast detector looks at the main camera every 10 seconds. A vision AI on your own Jetson gives a second opinion before anything is done to the print.
 - **First layer:** the nozzle camera is read all through layer 1, and every look is marked on a map of the bed.
 - **First layer scan:** when layer 1 is done, the nozzle camera passes over every part. Tap the bed map to see any spot. Needs a small macro on the printer.
+- **Bed not clear:** one look as each print starts, while the bed heats. Alerts only.
 - **Filament run-out:** uses a filament sensor if Klipper has one, and the nozzle camera.
 - **Nozzle blob or knocked camera:** compares the nozzle with its normal view. Needs no AI.
 - **Two levels:** choose what happens when it *looks like* it is going wrong, and when it *really has*: nothing, alert, alert and pause if you don't answer, or pause right away.
