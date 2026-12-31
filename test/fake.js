@@ -40,6 +40,9 @@ async function world({ rate = 1 } = {}) {
    * Runs a tuning test that was sent to it: the toolhead jumps from one stop to the next, and the nozzle
    * camera shows what a real one would see there. w.right is the value that prints best.
    */
+  // the first layer scan: three passes over the parts, a little faster than the real thing
+  w.macro = { enabled: 0, speed: 10, step: 10, scanning: 0 };
+  w.runScan = () => { const stops = []; for (const y of [165, 175, 185]) for (let x = 70; x <= 280; x += 10) stops.push([x, y, 4.2]); w.macro.scanning = 1; w.at = stops[0]; w.moving = false; let i = -1; const t = setInterval(() => { if (i < 0) { w.macro.scanning = 2; w.slow = true; } if (++i >= stops.length) { clearInterval(t); w.macro.scanning = 0; w.at = null; w.slow = false; return; } w.at = stops[i]; }, 350); };
   w.files = {}; w.right = 0.024; w.advance = 0.03; w.tuneT = null;
   w.runTune = (name) => {
     const l = w.files[name].split('\n'), aim = /Aim/.test(l[0]), pa = l.filter((x) => x.startsWith('SET_PRESSURE')).map((x) => +x.split('=')[1]).slice(0, -1), stops = [];
@@ -57,12 +60,12 @@ async function world({ rate = 1 } = {}) {
       print_stats: { filename: job.filename, total_duration: job.total, print_duration: job.print, filament_used: job.used, state: job.state, message: '', info: { total_layer: null, current_layer: null } },
       virtual_sdcard: { progress: job.used / 3000 }, extruder: { temperature: 250 + Math.sin(t) * 0.4, target: job.state === 'standby' ? 0 : 250, power: 0.33, pressure_advance: w.advance }, heater_bed: { temperature: 110 + Math.sin(t / 3) * 0.1, target: job.state === 'standby' ? 0 : 110, power: 0.21 },
       'temperature_sensor EBB_NTC': { temperature: 58 + Math.sin(t / 9) }, 'temperature_sensor MCU': { temperature: 41 }, 'temperature_sensor SoC': { temperature: 35 }, 'temperature_host SoC': { temperature: 35 }, fan: { speed: 0.3 },
-      motion_report: w.at ? { live_position: [...w.at, job.used], live_velocity: w.moving ? 90 : 0, live_extruder_velocity: 0 } : { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
+      motion_report: w.at ? { live_position: [...w.at, job.used], live_velocity: w.moving ? 90 : w.slow ? 10 : 0, live_extruder_velocity: 0 } : { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
       gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_maximum: [350, 350, 340, 0] },
       system_stats: { sysload: 1.1, memavail: 3300000 }, mcu: { last_stats: { bytes_retransmit: 9, bytes_invalid: 0, mcu_awake: 0.01 } }, 'canbus_stats EBBCan': { rx_error: 0, tx_error: 0, tx_retries: job.retries },
       exclude_object: { objects: names.map(([name, x, y]) => ({ name, center: [x, y], polygon: [[x - 22, y - 22], [x + 22, y - 22], [x + 22, y + 22], [x - 22, y + 22]] })), excluded_objects: job.excluded, current_object: on ? names[Math.floor(a / 5) % 3][0] : null },
       bed_mesh: { profile_name: 'adaptive', mesh_min: [68, 150], mesh_max: [282, 200], probed_matrix: [[0.021, 0.024, 0.039, 0.051], [-0.006, -0.004, 0.011, 0.026], [-0.011, -0.006, 0.011, 0.016], [-0.009, -0.004, 0.011, 0.011]] },
-      'gcode_macro CHANGE_FILAMENT': {}, 'gcode_macro PRINT_START': {},
+      'gcode_macro _VORONCAM_SCAN': w.macro, 'gcode_macro CHANGE_FILAMENT': {}, 'gcode_macro PRINT_START': {},
     };
   };
   const stream = (req, res, pick) => {
@@ -84,6 +87,7 @@ async function world({ rate = 1 } = {}) {
     if (req.method === 'POST') {
       const b = JSON.parse((await read(req)).toString() || '{}'); w.calls.push(p + (b.script ? ' ' + b.script : ''));
       if (p === '/printer/print/start') { if (w.files[b.filename]) w.runTune(b.filename); return json(res, { result: 'ok' }); }
+      for (const q of (b.script || '').matchAll(/^SET_GCODE_VARIABLE MACRO=_VORONCAM_SCAN VARIABLE=(\w+) VALUE=(\d+)$/gm)) w.macro[q[1]] = +q[2];
       if (/^SET_PRESSURE_ADVANCE/.test(b.script || '')) w.advance = +b.script.split('=')[1];
       if (p.endsWith('/pause')) job.state = 'paused'; if (p.endsWith('/resume')) job.state = 'printing'; if (p.endsWith('/cancel')) job.state = 'cancelled';
       if (/^EXCLUDE_OBJECT NAME=/.test(b.script || '')) job.excluded.push(b.script.split('=')[1]); if (b.script === 'CHANGE_FILAMENT') job.state = 'paused';
@@ -118,7 +122,7 @@ async function world({ rate = 1 } = {}) {
   const socks = []; w.ha.on('upgrade', (req, s) => {
     s.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64') + '\r\n\r\n');
     const send = (o) => { const d = Buffer.from(JSON.stringify(o)); s.write(Buffer.concat([Buffer.from(d.length < 126 ? [0x81, d.length] : [0x81, 126, d.length >> 8, d.length & 255]), d])); }; send({ type: 'auth_required' });
-    s.on('error', () => {}); s.on('data', (d) => { let n = d[1] & 127, o = 2; if (n === 126) { n = d.readUInt16BE(2); o = 4; } const m = d.subarray(o, o + 4), t = Buffer.from(d.subarray(o + 4, o + 4 + n).map((x, i) => x ^ m[i % 4])).toString(); if (t.includes('"auth"')) send({ type: t.includes('ha-token') ? 'auth_ok' : 'auth_invalid' }); if (t.includes('subscribe_events')) w.subscribed = true; }); socks.push(send);
+    s.on('error', () => {}); s.on('data', (d) => { let n = d[1] & 127, o = 2; if (n === 126) { n = d.readUInt16BE(2); o = 4; } const m = d.subarray(o, o + 4), t = Buffer.from(d.subarray(o + 4, o + 4 + n).map((x, i) => x ^ m[i % 4])).toString(); if (t.includes('"auth"')) send({ type: t.includes('ha-token') ? 'auth_ok' : 'auth_invalid' }); if (t.includes('subscribe_events')) w.subscribed = true; if (t.includes('"ping"')) send({ id: JSON.parse(t).id, type: 'pong' }); }); socks.push(send);
   });
   w.press = (action) => socks.forEach((f) => f({ id: 1, type: 'event', event: { data: { action } } }));
   w.url = (k) => 'http://127.0.0.1:' + w[k].address().port;

@@ -8,6 +8,7 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 
 - **Failed prints:** a fast detector looks at the main camera every 10 seconds. A vision AI on your own Jetson gives a second opinion before anything is done to the print.
 - **First layer:** the nozzle camera is read all through layer 1, and every look is marked on a map of the bed.
+- **First layer scan:** when layer 1 is done, the nozzle camera passes over every part. Tap the bed map to see any spot. Needs a small macro on the printer.
 - **Filament run-out:** uses a filament sensor if Klipper has one, and the nozzle camera.
 - **Nozzle blob or knocked camera:** compares the nozzle with its normal view. Needs no AI.
 - **Two levels:** choose what happens when it *looks like* it is going wrong, and when it *really has*: nothing, alert, alert and pause if you don't answer, or pause right away.
@@ -68,6 +69,18 @@ The **Tuning** tab needs a nozzle camera. Aim it once: VoronCAM prints a small c
 
 **Blurry nozzle pictures?** Moving pictures blur when the camera's shutter is slow. If yours allows it, lower `exposure_time_absolute` in `crowsnest.conf` and raise `gain`.
 
+## First layer scan
+
+1. Copy [`klipper/voroncam_scan.cfg`](klipper/voroncam_scan.cfg) into your Klipper config folder, add `[include voroncam_scan.cfg]` to `printer.cfg` and restart Klipper.
+2. In OrcaSlicer, under **Printer settings > Machine G-code > Before layer change G-code**, add `_VORONCAM_SCAN CURRENT_LAYER={layer_num + 1}`. If Obico's `_OBICO_LAYER_CHANGE` is there, only change its name.
+3. Slice again. In VoronCAM, **Settings > Checks** has the switch, the speed and the distance between passes.
+
+After layer 1 the nozzle lifts, cools to 170 °C and the camera passes over the parts. Then it heats up again and prints on. The AI looks at up to 40 of the pictures while the print goes on. It needs object labels (**Label objects** in OrcaSlicer) to know where the parts are.
+
+- **Pause and Cancel wait until the scan is over.** The emergency stop does not.
+- After a Klipper restart the scan is off until VoronCAM has connected.
+- With **May control the printer** off, there is no scan.
+
 ## Reaching it from outside
 
 Put it behind a reverse proxy with https. Do not forward the port itself. For nginx:
@@ -101,7 +114,6 @@ Then, at the https address: **Settings > Security > Add a passkey**, turn on **O
 - **Run-out by camera is late by nature:** the camera sees the nozzle, not the spool, so it notices after plastic stops coming out. A filament switch in Klipper catches it earlier, and VoronCAM uses it by itself.
 - **A pause waits for the current move.** During `PRINT_START` Klipper finishes that macro first.
 - **Space:** at the normal settings, expect very roughly 0.2 to 0.7 GB per hour for two cameras. The oldest videos go first; reports stay.
-- **Only one app per job:** if Obico runs too, both can pause a print. Turn one off once you trust the other.
 
 ## Updates
 

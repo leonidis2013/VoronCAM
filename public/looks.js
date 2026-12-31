@@ -1,12 +1,24 @@
 /* What the vision AI saw and said, comparing models, close-ups, and two prints side by side. */
 'use strict';
-const KIND = { overview: 'Failed print?', layer1: 'First layer?', nozzle: 'Plastic flowing?', bed: 'Bed clear?' };
+const KIND = { overview: 'Failed print?', layer1: 'First layer?', scan: 'First layer scan?', nozzle: 'Plastic flowing?', bed: 'Bed clear?' };
 const SAID = { ok: ['ok', 'Looks good'], warning: ['warn', 'Going wrong'], failed: ['bad', 'Failed'], good: ['ok', 'Sticks well'], gaps: ['warn', 'Gaps'], lifting: ['bad', 'Lifting'], not_sticking: ['bad', 'Not sticking'], flowing: ['ok', 'Flowing'], none: ['bad', 'No plastic'], clear: ['ok', 'Clear'], object: ['warn', 'Something on it'], unclear: ['', 'Cannot tell'] };
 const mainWord = (v) => (v ? v.status || v.adhesion || v.flow || v.bed || '' : '');
 const answer = (v) => { const w = SAID[mainWord(v)] || ['', mainWord(v)]; return `<b class="${w[0]}">${esc(w[1])}</b>${v.issue && v.issue !== 'none' ? ' <span class="note">' + esc(v.issue.replace(/_/g, ' ')) + '</span>' : ''}${v.blob ? ' <b class="warn">Blob on the nozzle</b>' : ''} <span class="note num">${Math.round((v.confidence || 0) * 100)}% sure</span>`; };
 const isBad = (r) => !!r.v && (/^(warning|failed|gaps|lifting|not_sticking|none|object)$/.test(mainWord(r.v)) || r.v.blob === true);
 const secs = (ms) => (ms == null ? '–' : (ms / 1000).toFixed(1) + ' s');
 const SLOWMS = 7000;
+/** The scan of the finished first layer: tap the bed to see the picture that was taken there. */
+function ScanView(el, d, id) {
+  const [W, H] = bedSize, P = d.shots, C = { good: 'var(--ok)', gaps: 'var(--warnbg)', lifting: 'var(--bad)', not_sticking: 'var(--bad)' }, bad = P.filter((s) => s.v && /gaps|lifting|not_sticking/.test(s.v.adhesion)), looked = P.filter((s) => s.v).length;
+  const all = P.map((s) => [s.x, s.y]).concat(...((d.scan && d.scan.parts) || [])), m = 12, x0 = Math.max(0, Math.min(...all.map((q) => q[0])) - m), x1 = Math.min(W, Math.max(...all.map((q) => q[0])) + m), y0 = Math.max(0, Math.min(...all.map((q) => q[1])) - m), y1 = Math.min(H, Math.max(...all.map((q) => q[1])) + m), Y = (y) => H - y; let i = Math.max(0, P.indexOf(bad[0]));
+  el.innerHTML = `<div class="row" style="margin-bottom:8px"><h2 class="grow" style="margin:0">First layer scan</h2>${bad.length > 1 ? '<button class="small" data-nb>Next problem</button>' : ''}</div><p class="note">${P.length} pictures.${looked ? ' The AI looked at ' + looked + (bad.length ? ' and marked ' + bad.length + '.' : ' and found no problem.') : ''} Tap the bed to see the picture taken there.</p>
+  <div class="scan"><svg class="bed" viewBox="${x0} ${Y(y1)} ${x1 - x0} ${y1 - y0}" role="img" aria-label="First layer seen from above"><rect x="${x0}" y="${Y(y1)}" width="${x1 - x0}" height="${y1 - y0}" fill="var(--card)"/>${((d.scan && d.scan.parts) || []).map((p) => `<path class="part" d="M${p.map((q) => q[0] + ' ' + Y(q[1])).join('L')}Z"/>`).join('')}${P.map((s) => { const a = s.v && s.v.adhesion; return C[a] && a !== 'good' ? `<path d="M${s.x - 4} ${Y(s.y) + 3.5}h8l-4-7.500z" fill="${C[a]}" stroke="var(--card)" stroke-width=".6"/>` : `<circle cx="${s.x}" cy="${Y(s.y)}" r="${a ? 2.6 : 1.4}" fill="${C[a] || 'var(--faint)'}"/>`; }).join('')}<circle data-at-shot r="6" fill="none" stroke="var(--fg)" stroke-width="1.6"/></svg>
+  <div><img alt="Picture of the first layer" style="width:100%;border-radius:8px;display:block"><div class="row" style="margin-top:8px"><button data-sd="-1" aria-label="Previous picture">◀</button><button data-sd="1" aria-label="Next picture">▶</button><span class="note num" data-si></span></div><div data-sv style="margin-top:6px"></div></div></div>`;
+  const show = () => { const s = P[i], c = $('[data-at-shot]', el); c.setAttribute('cx', s.x); c.setAttribute('cy', Y(s.y)); $('img', el).src = media(`/api/media/${id}/scan/${s.pic}`); $('[data-si]', el).textContent = `${i + 1} of ${P.length}, X ${s.x}, Y ${s.y}`; $('[data-sv]', el).innerHTML = s.v ? answer(s.v) + (s.v.reason ? `<div class="say">${esc(s.v.reason)}</div>` : '') : '<span class="note">The AI did not look at this one.</span>'; };
+  $$('[data-sd]', el).forEach((b) => { b.onclick = () => { i = (i + +b.dataset.sd + P.length) % P.length; show(); }; }); const nb = $('[data-nb]', el); if (nb) nb.onclick = () => { i = P.indexOf(bad.find((s) => P.indexOf(s) > i) || bad[0]); show(); };
+  const sv = $('svg', el); sv.style.cursor = 'pointer'; sv.onclick = (e) => { const q = new DOMPoint(e.clientX, e.clientY).matrixTransform(sv.getScreenCTM().inverse()); let b = 0, bd = 1e9; P.forEach((s, k) => { const z = Math.hypot(s.x - q.x, Y(s.y) - q.y); if (z < bd) { bd = z; b = k; } }); i = b; show(); };
+  $('img', el).onclick = () => wide('First layer scan', `<img src="${$('img', el).src}" alt="" style="width:100%;border-radius:8px">`); show();
+}
 /** Filterable list of looks. o: { id (print), seek(t), recent } */
 function LooksList(el, looks, o) {
   let f = 'all', cam = '', shown = 30; const list = looks.slice().reverse();

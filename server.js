@@ -162,7 +162,7 @@ function start(port) {
       try { mem = await ai.memory(); } catch (e) { /* the same */ }
       const s = (Date.now() - t1) / 1000, slow = s > 25;
       t.ok = !slow; t.gpu = mem ? mem.gpu : null;
-      t.text = ({ nozzle: 'Plastic flow: ' + v.flow, layer1: 'First layer: ' + String(v.adhesion).replace('_', ' '), bed: 'Bed: ' + v.bed, overview: 'Print: ' + v.status }[kind] + (v.blob ? ', blob on the nozzle' : '')) + ', ' + Math.round(v.confidence * 100) + '% sure. ' + v.reason;
+      t.text = ({ nozzle: 'Plastic flow: ' + v.flow, layer1: 'First layer: ' + String(v.adhesion).replace('_', ' '), scan: 'First layer: ' + String(v.adhesion).replace('_', ' '), bed: 'Bed: ' + v.bed, overview: 'Print: ' + v.status }[kind] + (v.blob ? ', blob on the nozzle' : '')) + ', ' + Math.round(v.confidence * 100) + '% sure. ' + v.reason;
       t.speed = 'Answered in ' + s.toFixed(1) + ' s' + (t.gpu === null ? '.' : ', ' + (t.gpu >= 99 ? 'fully on the GPU.' : t.gpu <= 1 ? 'on the CPU only.' : t.gpu + '% on the GPU.'));
       if (t.gpu !== null && t.gpu < 50) t.advice = 'Ollama is not using the Jetson\'s GPU. Restart it with JETSON_JETPACK=6 in its environment, then test again. The guide on GitHub has the steps.';
       else if (slow) t.advice = 'That is too slow to follow a first layer.' + (mem && mem.others && mem.others.length ? ' ' + mem.others.join(', ') + ' is in the Jetson\'s memory too.' : '') + ' Try qwen3-vl:2b-instruct.';
@@ -222,7 +222,7 @@ function start(port) {
     const wall = req.headers.authorization || url.searchParams.has('t') ? auth.panel(req, url) : null;
     const me = wall ? null : auth.session(req);
     if (!me && !wall) throw new Bad('Sign in first', 401);
-    if (wall && !(wall.ticket ? !post && /^\/api\/(cam|media|look)\/|^\/api\/print\/[^/]+\/still$/.test(p) : /^\/api\/(state|panel|pens|live-values|bed|control|prints|stats|looks|look\/.+|side-by-side|cam\/.+|media\/.+|alert\/.+)$/.test(p) || (!post && /^\/api\/print\/[^/]+(\/(readings|series|checks|console|replay|looks|snaps|still))?$/.test(p)))) throw new Bad('A panel cannot do that. Use VoronCAM on a phone or computer.', 403);
+    if (wall && !(wall.ticket ? !post && /^\/api\/(cam|media|look)\/|^\/api\/print\/[^/]+\/still$/.test(p) : /^\/api\/(state|panel|pens|live-values|bed|control|prints|stats|looks|look\/.+|side-by-side|cam\/.+|media\/.+|alert\/.+)$/.test(p) || (!post && /^\/api\/print\/[^/]+(\/(readings|series|checks|console|replay|looks|snaps|scan|still))?$/.test(p)))) throw new Bad('A panel cannot do that. Use VoronCAM on a phone or computer.', 403);
     if (p === '/api/panel') return json(res, { ticket: wall ? wall.newTicket() : '', bed: [store.cfg.printer.bedX, store.cfg.printer.bedY], cameras: { overview: store.cfg.cameras.overview, nozzle: store.cfg.cameras.nozzle } });
 
     let q; if (p === '/api/state') return json(res, Object.assign({ version: VERSION, update: update.latest && update.latest > VERSION ? update.latest : '' }, monitor.view()));
@@ -267,7 +267,7 @@ function start(port) {
       if (w === 'models') return json(res, { ok: true, models: await ai.models() });
       if (w === 'model') { await ai.ensure(true); return json(res, { ok: true, pull: ai.pullView() }); }
       if (w === 'vision' || w === 'nozzle') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); return json(res, tryVision(w === 'nozzle' ? 'nozzle' : 'overview')); }
-      if (w === 'prompt') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); const b = await body(req, 16384); if (!Ai.P[b.kind]) throw new Bad('Unknown question'); return json(res, tryVision(['layer1', 'nozzle'].includes(b.kind) ? 'nozzle' : 'overview', b.kind, String(b.text || '').slice(0, 4000))); }
+      if (w === 'prompt') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); const b = await body(req, 16384); if (!Ai.P[b.kind]) throw new Bad('Unknown question'); return json(res, tryVision(['layer1', 'scan', 'nozzle'].includes(b.kind) ? 'nozzle' : 'overview', b.kind, String(b.text || '').slice(0, 4000))); }
       if (w === 'phones') return json(res, { ok: true, services: await notify.services() });
       if (w === 'alert') { let pic = null; try { pic = await image.jpeg(await monitor.cams.overview.next(5000), store.cfg.cameras.overview, 768); } catch (e) { /* without a picture */ } const r = await notify.send({ id: crypto.randomBytes(6).toString('hex'), level: 1, title: 'VoronCAM test', text: 'Alerts reach this phone.', picture: pic, buttons: [] }); if (!r.sent) throw new Bad(r.failed[0] || 'No way to send alerts is set up yet'); return json(res, { ok: true, text: 'Sent' }); }
       throw new Bad('Not found', 404);
@@ -324,6 +324,7 @@ function start(port) {
       if (what === 'series') { const k = (url.searchParams.get('keys') || '').split(',').filter(channels.validKey).slice(0, 80); return json(res, channels.series(k, library.rows(pr.id, 'readings').concat(monitor.cur && monitor.cur.print === pr ? monitor.cur.tele : []), library.rows(pr.id, 'values'), small(req) ? 500 : 1200)); }
       if (what === 'looks') return json(res, { looks: monitor.looks(pr.id), ai: pr.ai || {} });
       if (what === 'snaps') return json(res, { snaps: library.rows(pr.id, 'snaps'), quality: pr.quality || monitor.quality(pr.id) });
+      if (what === 'scan') { const by = {}; for (const r of library.rows(pr.id, 'checks')) if (r.scan) by[r.scan] = { adhesion: r.adhesion, confidence: r.confidence, reason: r.reason, blob: r.blob }; return json(res, { scan: pr.scan || null, shots: library.rows(pr.id, 'scan').map((r) => (by[r.pic] ? Object.assign(r, { v: by[r.pic] }) : r)) }); }
       if (what === 'still') {
         const t = +url.searchParams.get('t'), c = url.searchParams.get('cam') === 'nozzle' ? 'nozzle' : 'overview'; if (!Number.isFinite(t) || !pr.ready) throw new Bad('Not found', 404); if (stills > 40) throw new Bad('Too many at once', 429);
         stills++; let b; try { b = await monitor.still(pr.id, c, t, url.searchParams.has('big') ? 1280 : 480); } finally { stills--; } if (!b) throw new Bad('There is no video of that moment', 404); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=86400' }); return res.end(b);
