@@ -324,7 +324,15 @@ function start(port) {
       if (what === 'series') { const k = (url.searchParams.get('keys') || '').split(',').filter(channels.validKey).slice(0, 80); return json(res, channels.series(k, library.rows(pr.id, 'readings').concat(monitor.cur && monitor.cur.print === pr ? monitor.cur.tele : []), library.rows(pr.id, 'values'), small(req) ? 500 : 1200)); }
       if (what === 'looks') return json(res, { looks: monitor.looks(pr.id), ai: pr.ai || {} });
       if (what === 'snaps') return json(res, { snaps: library.rows(pr.id, 'snaps'), quality: pr.quality || monitor.quality(pr.id) });
-      if (what === 'scan') { const by = {}; for (const r of library.rows(pr.id, 'checks')) if (r.scan) by[r.scan] = { adhesion: r.adhesion, confidence: r.confidence, reason: r.reason, blob: r.blob }; return json(res, { scan: pr.scan || null, shots: library.rows(pr.id, 'scan').map((r) => (by[r.pic] ? Object.assign(r, { v: by[r.pic] }) : r)) }); }
+      if (what === 'scan' && post) {
+        const b = await body(req, 1024), sc = pr.scan; if (!sc || sc.live || !library.rows(pr.id, 'scan').some((r) => r.pic)) throw new Bad('This print has no scan photos'); if (sc.again && sc.again.running) throw new Bad('Already looking', 409);
+        if (b.trim) { if (!(sc.again && sc.again.ok)) throw new Bad('Let VoronCAM look for problems first'); return json(res, { removed: monitor.trimScan(pr.id) }); }
+        if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the Jetson now.', 409); monitor.rescan(pr.id); return json(res, { ok: true });
+      }
+      if (what === 'scan') {
+        const by = {}, old = {}; for (const r of library.rows(pr.id, 'spots')) by[r.t] = r; for (const r of library.rows(pr.id, 'checks')) if (r.scan) old[r.scan] = { adhesion: r.adhesion, confidence: r.confidence, reason: r.reason };
+        return json(res, { scan: pr.scan || null, shots: library.rows(pr.id, 'scan').map((r) => { const s = by[r.t]; if (s) { Object.assign(r, { odd: s.odd, spot: true }); if (s.pic) r.pic = s.pic; if (s.v) r.v = s.v; } else if (old[r.pic]) r.v = old[r.pic]; if (r.pic && pr.scan && pr.scan.trimmed && !library.file(pr.id, 'scan/' + r.pic)) delete r.pic; return r; }) });
+      }
       if (what === 'still') {
         const t = +url.searchParams.get('t'), c = url.searchParams.get('cam') === 'nozzle' ? 'nozzle' : 'overview'; if (!Number.isFinite(t) || !pr.ready) throw new Bad('Not found', 404); if (stills > 40) throw new Bad('Too many at once', 429);
         stills++; let b; try { b = await monitor.still(pr.id, c, t, url.searchParams.has('big') ? 1280 : 480); } finally { stills--; } if (!b) throw new Bad('There is no video of that moment', 404); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=86400' }); return res.end(b);

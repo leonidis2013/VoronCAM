@@ -19,7 +19,10 @@ function pictures() {
   const tangle = Array.from({ length: 90 }, (_, k) => R(420 + (k * 97) % 420, 330 + (k * 53) % 190, k % 2 ? 60 : 4, k % 2 ? 4 : 50, k % 3 ? '0x8fd8d0' : '0xd6f5f1')).join(',');
   const fail = over.map((b) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'mjpeg', '-i', 'pipe:0', '-vf', tangle, '-f', 'mjpeg', 'pipe:1'], { input: b, maxBuffer: 1e8 }));
   const blob = noz.map((b) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'mjpeg', '-i', 'pipe:0', '-vf', R(300, 60, 480, 300, '0x25a69a'), '-f', 'mjpeg', 'pipe:1'], { input: b, maxBuffer: 1e8 }));
-  return { over, noz, fail, blob };
+  // the same place with a loose strand on it
+  const strand = Array.from({ length: 60 }, (_, k) => R(700 + k * 6, 560 + Math.round(50 * Math.sin(k / 5) + 20 * Math.sin(k / 2)), 8, 8, '0xf0fffb')).join(',');
+  const flaw = noz.map((b) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'mjpeg', '-i', 'pipe:0', '-vf', strand, '-f', 'mjpeg', 'pipe:1'], { input: b, maxBuffer: 1e8 }));
+  return { over, noz, fail, blob, flaw };
 }
 const json = (res, o, c) => { res.writeHead(c || 200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
 const read = (req) => new Promise((ok) => { const b = []; req.on('data', (d) => b.push(d)); req.on('end', () => ok(Buffer.concat(b))); });
@@ -42,7 +45,7 @@ async function world({ rate = 1 } = {}) {
    */
   // the first layer scan: three passes over the parts, a little faster than the real thing
   w.macro = { enabled: 0, speed: 10, step: 10, scanning: 0 };
-  w.runScan = () => { const stops = []; for (const y of [165, 175, 185]) for (let x = 70; x <= 280; x += 10) stops.push([x, y, 4.2]); w.macro.scanning = 1; w.at = stops[0]; w.moving = false; let i = -1; const t = setInterval(() => { if (i < 0) { w.macro.scanning = 2; w.slow = true; } if (++i >= stops.length) { clearInterval(t); w.macro.scanning = 0; w.at = null; w.slow = false; return; } w.at = stops[i]; }, 350); };
+  w.runScan = () => { const stops = []; for (const y of [165, 175, 185]) for (let x = 70; x <= 280; x += 10) stops.push([x, y, 4.2]); w.macro.scanning = 1; w.at = stops[0]; w.moving = false; let i = -1; const t = setInterval(() => { if (i < 0) { w.macro.scanning = 2; w.slow = true; } if (++i >= stops.length) { clearInterval(t); w.macro.scanning = 0; w.at = null; w.slow = false; w.nozSet = 'noz'; return; } w.nozSet = Math.abs(stops[i][0] - 170) < 11 && stops[i][1] === 175 ? 'flaw' : 'noz'; w.at = stops[i]; }, 350); };
   w.files = {}; w.right = 0.024; w.advance = 0.03; w.tuneT = null;
   w.runTune = (name) => {
     const l = w.files[name].split('\n'), aim = /Aim/.test(l[0]), pa = l.filter((x) => x.startsWith('SET_PRESSURE')).map((x) => +x.split('=')[1]).slice(0, -1), stops = [];
@@ -110,6 +113,9 @@ async function world({ rate = 1 } = {}) {
     if (req.url === '/api/ps') return json(res, { models: w.loaded ? [{ name: 'qwen3-vl:4b-instruct', size: 100, size_vram: w.vram }] : [] });
     if (req.url === '/api/generate') { await new Promise((r) => setTimeout(r, 1200)); w.loaded = true; return json(res, { done: true }); }
     const b = JSON.parse((await read(req)).toString()), own = req.url === '/api/chat', k = own ? Object.keys(b.format.properties).includes('status') ? 'overview' : b.format.properties.adhesion ? 'layer1' : b.format.properties.flow ? 'nozzle' : 'bed' : b.response_format.json_schema.name; w.asked.push(k); w.used.add(req.url);
+    if (own && k === 'layer1' && /not printing/.test(b.messages[0].content)) { // the scan: say what is really in the picture
+      const g = execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'mjpeg', '-i', 'pipe:0', '-vf', 'crop=iw*0.35:ih*0.25:iw*0.53:ih*0.68,format=gray', '-f', 'rawvideo', 'pipe:1'], { input: Buffer.from(b.messages[0].images[0], 'base64'), maxBuffer: 1e8 }); let n = 0; for (const v of g) if (v > 200) n++;
+      return json(res, { message: { content: JSON.stringify(n > 40 ? { adhesion: 'not_sticking', blob: false, confidence: 0.9, reason: 'A loose strand' } : { adhesion: 'good', blob: false, confidence: 0.9, reason: 'Flat lines' }) }, done: true }); }
     if (!(own ? b.messages[0].images[0] : b.messages[0].content[1].image_url.url.slice(23)).startsWith('/9j/')) return json(res, { error: 'no picture' }, 400);
     if (w.visionDown) return json(res, { error: { message: 'out of memory' } }, 500);
     w.prompt = own ? b.messages[0].content : ''; w.model = b.model; const say = { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) }; json(res, own ? { message: say, done: true } : { choices: [{ message: say }] });
