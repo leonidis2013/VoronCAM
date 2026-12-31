@@ -132,6 +132,11 @@ const K = () => JSON.parse(JSON.stringify(DEFAULTS.checks));
     w.vram = 0; x = await go('nozzle'); assert.match(x.r.text, /Plastic flow: flowing/); assert.match(x.r.speed, /CPU only/); assert.match(x.r.advice, /JETSON_JETPACK/); w.vram = 100; await go('vision');
     w.visionDown = true; x = await go('vision'); assert.match(x.r.error, /out of memory/); w.visionDown = false;
   });
+  await it('the last exchanges with the AI are kept word for word, and when it dropped off', async () => {
+    const b = await ok('/api/ai-log'), g = b.good[0], f = b.bad[0]; assert.match(g.ask, /Answer with JSON only\.$/); assert.equal(JSON.parse(g.reply).status, 'ok'); assert.ok(g.kb > 0 && g.ms >= 0 && g.time); assert.match(f.error, /out of memory/); assert.match(f.reply, /out of memory/); assert.ok(b.good.length <= 15); assert.ok(!JSON.stringify(b).includes('/9j/'), 'no pictures in the log');
+    const ai = app.monitor.ai, was = app.store.cfg.ai.visionUrl; await ai.ping(); const n = ai.book().link.length; assert.equal(ai.book().link[0].ok, true); app.store.cfg.ai.visionUrl = 'http://127.0.0.1:59998'; await ai.ping(); assert.equal(ai.book().link.length, n, 'one miss is not a drop'); await ai.ping(); await ai.ping(); let l = ai.book().link; assert.equal(l.length, n + 1); assert.equal(l[0].ok, false); assert.match(l[0].why, /refused/);
+    app.store.cfg.ai.visionUrl = was; await ai.ping(); l = ai.book().link; assert.equal(l[0].ok, true); assert.equal(l.length, n + 2); await until('saved', () => fs.existsSync(path.join(dir, 'ai-log.json')), 8000);
+  });
   await it('the live picture comes one at a time and shares one connection to the printer', async () => {
     const one = async (after, q = '') => { const r = await req('/api/cam/overview?after=' + after + q); return { s: r.status, n: +r.headers.get('x-frame'), b: Buffer.from(await r.arrayBuffer()) }; };
     const a = await one(-1); assert.equal(a.s, 200); assert.equal(a.b[0], 0xff); let n = a.n; for (let i = 0; i < 5; i++) { const x = await one(n); assert.ok(x.n > n); n = x.n; }

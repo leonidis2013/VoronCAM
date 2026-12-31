@@ -274,6 +274,7 @@ function start(port) {
     }
     if (p === '/api/test/progress') return json(res, Object.assign({}, tryout, tryout && tryout.running ? { seconds: Math.round((Date.now() - tryout.from) / 1000) } : {}));
     if (p === '/api/prompts') return json(res, { prompts: Object.fromEntries(Object.keys(Ai.P).map((k) => [k, { text: Ai.P[k].text, answers: Ai.allowed(k) }])) });
+    if (p === '/api/ai-log') return json(res, ai.book());
     if (p === '/api/looks') return json(res, { looks: monitor.recent.map((r) => { const o = Object.assign({}, r, { inline: !!r.inline }), pr = r.print && library.get(r.print); if (pr && pr.marks && pr.marks[r.id]) o.mark = pr.marks[r.id]; return o; }) });
     if ((q = /^\/api\/look\/([a-f0-9]{8})\.jpg$/.exec(p))) { const r = monitor.recent.find((x) => x.id === q[1] && x.inline); if (!r) throw new Bad('Not found', 404); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': r.inline.length, 'cache-control': 'no-store' }); return res.end(r.inline); }
     if (p === '/api/compare-models') { if (post) await compare(await body(req, 8192)); return json(res, versus || {}); }
