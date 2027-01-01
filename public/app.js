@@ -114,6 +114,8 @@ async function poll() {
 function top_() {
   const p = S.printer, on = p.online && !/klipper/.test(p.status);
   $('#top').innerHTML = `<span class="pill ${on ? (S.print ? 'acc' : 'ok') : 'bad'}">${esc(p.name)}: ${esc(p.status)}</span>` + (S.print && S.print.recording ? '<span class="pill rec hidesm">Recording</span>' : '') + (S.armed ? '' : '<span class="pill warn">Alerts only</span>') + (S.update ? `<span class="pill plain acc hidesm">Update ${esc(S.update)} is out</span>` : '');
+  const wait = { live: [S.alerts.length, S.alerts.length === 1 ? 'alert waits for your answer' : 'alerts wait for your answer', S.alerts.some((a) => a.level === 2)], tuning: [(S.waiting && S.waiting.tuning) || 0, S.waiting && S.waiting.tuning === 1 ? 'test waits for your choice' : 'tests wait for your choice'] };
+  for (const [k, [n, t, bad]] of Object.entries(wait)) { const b = $(`[data-tab="${k}"]`); if (!b) continue; let e = $('.bdg', b); if (!n) { if (e) e.remove(); b.removeAttribute('title'); continue; } if (!e) { e = document.createElement('i'); e.className = 'bdg'; b.append(e); } e.classList.toggle('badb', !!bad); if (e.textContent !== String(n)) e.textContent = n; b.title = n + ' ' + t; e.setAttribute('aria-label', b.title); }
   document.title = (S.alerts.length ? '(!) ' : '') + (S.print ? Math.round(S.print.progress) + '% ' : '') + 'VoronCAM';
 }
 
