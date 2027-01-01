@@ -8,7 +8,7 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 
 - **Failed prints:** a fast detector looks at the main camera every 10 seconds. A vision AI on your own Jetson gives a second opinion before anything is done to the print.
 - **First layer:** the nozzle camera is read all through layer 1, and every look is marked on a map of the bed.
-- **First layer scan:** when layer 1 is done, the nozzle camera passes over every part. The live video is measured on the way, places that differ from the rest of the layer go to the vision AI, and photos are kept only of problems. Tap the bed map to see any spot in the recording. Needs a small macro on the printer.
+- **First layer scan:** when layer 1 is done, the nozzle camera passes over every part, and jumps over empty bed, also inside a part. The live video is measured on the way, places that differ from the rest of the layer go to the vision AI, and photos are kept only of problems. Tap the bed map to see any spot in the recording. Needs a small macro on the printer.
 - **Bed not clear:** one look as each print starts, while the bed heats. Alerts only.
 - **Filament run-out:** uses a filament sensor if Klipper has one, and the nozzle camera.
 - **Nozzle blob or knocked camera:** compares the nozzle with its normal view. Needs no AI.
@@ -79,6 +79,10 @@ The **Tuning** tab needs a nozzle camera. Aim it once: VoronCAM prints a small c
 1. Copy [`klipper/voroncam_scan.cfg`](klipper/voroncam_scan.cfg) into your Klipper config folder, add `[include voroncam_scan.cfg]` to `printer.cfg` and restart Klipper.
 2. In OrcaSlicer, under **Printer settings > Machine G-code > Before layer change G-code**, add `_VORONCAM_SCAN CURRENT_LAYER={layer_num + 1}`. If Obico's `_OBICO_LAYER_CHANGE` is there, only change its name.
 3. Slice again. In VoronCAM, **Settings > Checks** has the switch, the speed and the distance between passes.
+
+VoronCAM reads from the G-code where layer 1 has plastic, so a grid or a frame is scanned along its walls and not across its holes. With an older macro, or when the file cannot be read, the scan follows the outlines of the parts.
+
+**Updating from before 2027.01?** Copy the macro file again and restart Klipper.
 
 After layer 1 the nozzle lifts, cools to 150 °C with the part fan and the camera passes over the parts. Then it heats up again and prints on. If the printer has a `_BRUSH_WIPE` macro (with `start_x`, `brush_y` and `wipe_z`), the nozzle is scrubbed before the pictures and again before it prints on. The measuring keeps up with the camera and needs no AI. The AI looks at up to 24 odd places and a few ordinary ones, during the scan and after it. The scan alerts and never pauses the print. It needs object labels (**Label objects** in OrcaSlicer) to know where the parts are.
 

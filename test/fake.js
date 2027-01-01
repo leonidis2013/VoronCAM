@@ -44,7 +44,7 @@ async function world({ rate = 1 } = {}) {
    * camera shows what a real one would see there. w.right is the value that prints best.
    */
   // the first layer scan: three passes over the parts, a little faster than the real thing
-  w.macro = { enabled: 0, speed: 10, step: 10, scanning: 0 };
+  w.macro = { enabled: 0, speed: 10, step: 10, scanning: 0, path: [], path_for: 0 };
   w.runScan = () => { const stops = []; for (const y of [165, 175, 185]) for (let x = 70; x <= 280; x += 10) stops.push([x, y, 4.2]); w.macro.scanning = 1; w.at = stops[0]; w.moving = false; let i = -1; const t = setInterval(() => { if (i < 0) { w.macro.scanning = 2; w.slow = true; } if (++i >= stops.length) { clearInterval(t); w.macro.scanning = 0; w.at = null; w.slow = false; w.nozSet = 'noz'; return; } w.nozSet = Math.abs(stops[i][0] - 170) < 11 && stops[i][1] === 175 ? 'flaw' : 'noz'; w.at = stops[i]; }, 350); };
   w.files = {}; w.right = 0.024; w.advance = 0.03; w.tuneT = null;
   w.runTune = (name) => {
@@ -79,12 +79,13 @@ async function world({ rate = 1 } = {}) {
   w.printer = await listen(async (req, res) => {
     const u = new URL(req.url, 'http://x'), p = u.pathname;
     if (p === '/cam1') return stream(req, res, () => pics[w.overSet]); if (p === '/cam2') return stream(req, res, () => (w.shot ? [w.shot] : pics[w.nozSet]));
+    if (p.startsWith('/server/files/gcodes/') && !req.headers.range) { w.reads = (w.reads || 0) + 1; res.writeHead(200); return res.end('M83\nG1 X300 Y3 E9\n;TYPE:Outer wall\n' + [68, 153, 238].map((x) => 'G1 X' + x + ' Y170 F9000\nG1 X' + (x + 44) + ' Y170 E2\nG1 X' + (x + 44) + ' Y180 E1\nG1 X' + x + ' Y180 E2\n').join('') + '_VORONCAM_SCAN CURRENT_LAYER=2\nG1 X1 Y1 E9\n'); }
     if (p.startsWith('/server/files/gcodes/')) { res.writeHead(206); return res.end('G1 X1\n; filament used [mm] = 3000\n; layer_height = 0.2\n; pressure_advance = ' + (w.slicerPa || 0.02) + '\n; printhost_apikey = SECRET\n; machine_start_gcode = X\n' + Array.from({ length: 12 }, (_, i) => '; setting_' + 'abcdefghijkl'[i] + ' = ' + i).join('\n') + '\n'); }
     if (p === '/printer/objects/list') return json(res, { result: { objects: Object.keys(status()) } });
     if (p === '/printer/objects/query') { const s = status(), o = {}; for (const [k, v] of u.searchParams) if (s[k]) o[k] = v ? Object.fromEntries(v.split(',').map((f) => [f, s[k][f]])) : s[k]; return json(res, { result: { status: o } }); }
     if (p === '/server/info') return json(res, { result: { klippy_state: job.klippy } }); if (p === '/printer/info') return json(res, { result: { state_message: job.msg } });
     if (p === '/server/webcams/list') return json(res, { result: { webcams: [{ name: 'Overview', enabled: true, stream_url: 'http://127.0.0.1:' + w.printer.address().port + '/cam1' }, { name: 'Nozzle', enabled: true, stream_url: 'http://127.0.0.1:' + w.printer.address().port + '/cam2' }] } });
-    if (p === '/server/files/metadata') return json(res, { result: { layer_height: 0.2, first_layer_height: 0.2, layer_count: 20, object_height: 4, estimated_time: 240, filament_total: 3000, filament_weight_total: 7.4, filament_type: 'ASA', filament_name: 'Test ASA', slicer: 'OrcaSlicer' } });
+    if (p === '/server/files/metadata') return json(res, { result: { size: 4321, layer_height: 0.2, first_layer_height: 0.2, layer_count: 20, object_height: 4, estimated_time: 240, filament_total: 3000, filament_weight_total: 7.4, filament_type: 'ASA', filament_name: 'Test ASA', slicer: 'OrcaSlicer' } });
     if (p === '/server/gcode_store') { const t0 = con[0].time; return json(res, { result: { gcode_store: con.map((l) => ({ ...l, time: (job.begun || 0) + Math.min(3.9, (l.time - t0) / 300) })).concat(w.said || []) } }); }
     if (p === '/server/files/logs/klippy.log') { res.writeHead(200); return res.end('x'.repeat(5000) + 'MCU shutdown: Timer too close\n'); }
     if (p === '/server/files/upload') { const t = (await read(req)).toString(), n = /filename="([^"]+)"/.exec(t)[1], d = /name="path"\r\n\r\n([^\r]+)/.exec(t); w.files[(d ? d[1] + '/' : '') + n] = t.slice(t.indexOf('; VoronCAM'), t.lastIndexOf('\r\n--')); return json(res, { result: { item: {} } }, 201); }
@@ -92,6 +93,7 @@ async function world({ rate = 1 } = {}) {
       const b = JSON.parse((await read(req)).toString() || '{}'); w.calls.push(p + (b.script ? ' ' + b.script : ''));
       if (p === '/printer/print/start') { if (w.files[b.filename]) w.runTune(b.filename); return json(res, { result: 'ok' }); }
       for (const q of (b.script || '').matchAll(/^SET_GCODE_VARIABLE MACRO=_VORONCAM_SCAN VARIABLE=(\w+) VALUE=(\d+)$/gm)) w.macro[q[1]] = +q[2];
+      for (const q of (b.script || '').matchAll(/^SET_GCODE_VARIABLE MACRO=_VORONCAM_SCAN VARIABLE=(path|path_for) VALUE="([^"]+)"$/gm)) w.macro[q[1]] = JSON.parse(q[2]);
       if (/^SET_PRESSURE_ADVANCE/.test(b.script || '')) w.advance = +b.script.split('=')[1];
       if (p.endsWith('/pause')) job.state = 'paused'; if (p.endsWith('/resume')) job.state = 'printing'; if (p.endsWith('/cancel')) job.state = 'cancelled';
       if (/^EXCLUDE_OBJECT NAME=/.test(b.script || '')) job.excluded.push(b.script.split('=')[1]); if (b.script === 'CHANGE_FILAMENT') job.state = 'paused';
