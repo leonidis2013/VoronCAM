@@ -118,7 +118,7 @@ async function world({ rate = 1 } = {}) {
       return json(res, { message: { content: JSON.stringify(n > 40 ? { adhesion: 'not_sticking', blob: false, confidence: 0.9, reason: 'A loose strand' } : { adhesion: 'good', blob: false, confidence: 0.9, reason: 'Flat lines' }) }, done: true }); }
     if (!(own ? b.messages[0].images[0] : b.messages[0].content[1].image_url.url.slice(23)).startsWith('/9j/')) return json(res, { error: 'no picture' }, 400);
     if (w.visionDown) return json(res, { error: { message: 'out of memory' } }, 500);
-    w.prompt = own ? b.messages[0].content : ''; w.model = b.model; const say = { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k])) }; json(res, own ? { message: say, done: true } : { choices: [{ message: say }] });
+    w.prompt = own ? b.messages[0].content : ''; w.model = b.model; const say = { content: JSON.stringify(Object.assign({ confidence: 0.9, reason: 'Pretend answer' }, w.answers[k], w.say ? w.say(k, w.prompt) : null)) }; json(res, own ? { message: say, done: true } : { choices: [{ message: say }] });
   });
   w.ha = await listen(async (req, res) => {
     if (req.headers.authorization !== 'Bearer ha-token') return json(res, {}, 401); const b = await read(req);

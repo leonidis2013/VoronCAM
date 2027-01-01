@@ -16,6 +16,7 @@ const { Monitor } = require('./lib/monitor');
 const channels = require('./lib/channels');
 const { SmallFeed } = require('./lib/cameras');
 const { Tuner, TuneError } = require('./lib/tune');
+const Improve = require('./lib/improve');
 
 const VERSION = fs.readFileSync(path.join(__dirname, 'VERSION'), 'utf8').trim();
 const DATA = process.env.DATA_DIR || '/data';
@@ -37,14 +38,14 @@ function build() {
   const monitor = new Monitor({ store, printer, ai, library, log });
   const notify = Notify.create(store, { action: (id, what, who) => monitor.answer(id, what, who).catch((e) => log('button on the phone: ' + e.message)) }, log);
   monitor.notify = notify;
-  const tuner = new Tuner({ store, printer, monitor, library, log });
-  return { store, auth, printer, ai, library, monitor, notify, tuner };
+  const tuner = new Tuner({ store, printer, monitor, library, log }), improve = Improve.create({ store, ai, library, monitor, log, version: VERSION, lines });
+  return { store, auth, printer, ai, library, monitor, notify, tuner, improve };
 }
 
 class Bad extends Error { constructor(m, status) { super(m); this.status = status || 400; } }
 
 function start(port) {
-  const app = build(), { store, auth, printer, ai, library, monitor, notify, tuner } = app;
+  const app = build(), { store, auth, printer, ai, library, monitor, notify, tuner, improve } = app;
   const PUB = path.join(__dirname, 'public');
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
   const statics = new Map();
@@ -104,7 +105,7 @@ function start(port) {
     res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': p.frame.length, 'cache-control': 'no-store', 'x-frame': String(p.n), 'x-age': String(age) }); res.end(p.frame);
   }
 
-  const slim = (p) => ({ id: p.id, file: p.file, started: p.started, ended: p.ended, status: p.status, duration: p.duration, material: p.material, filament: p.filament, layer: p.layer, layers: p.meta && p.meta.layer_count, alerts: (p.alerts || []).filter((a) => a.check !== 'camera').length, warnings: ((p.perf && p.perf.notes) || []).filter((n) => n.good === false).length, keep: p.keep, note: p.note, cause: p.cause, bytes: p.bytes, tune: p.tune || '', even: p.quality ? p.quality.even : null, video: !!(p.parts && p.parts.length), timelapse: !!p.timelapse, ready: !!p.ready, thumb: !!library.file(p.id, 'thumb.jpg') });
+  const slim = (p) => ({ id: p.id, file: p.file, started: p.started, ended: p.ended, status: p.status, duration: p.duration, material: p.material, filament: p.filament, layer: p.layer, layers: p.meta && p.meta.layer_count, alerts: (p.alerts || []).filter((a) => a.check !== 'camera').length, warnings: ((p.perf && p.perf.notes) || []).filter((n) => n.good === false).length, missed: (p.missed || []).length, keep: p.keep, note: p.note, cause: p.cause, bytes: p.bytes, tune: p.tune || '', even: p.quality ? p.quality.even : null, video: !!(p.parts && p.parts.length), timelapse: !!p.timelapse, ready: !!p.ready, thumb: !!library.file(p.id, 'thumb.jpg') });
   const CAUSES = ['', 'adhesion', 'spaghetti', 'warping', 'layer shift', 'clog', 'ran out', 'blob', 'printer stopped', 'my choice', 'other'];
 
   /** Trends and totals over all prints. */
@@ -121,10 +122,12 @@ function start(port) {
     const models = {}; for (const p of library.list()) for (const [m, a] of Object.entries(p.ai || {})) { const o = models[m] = models[m] || { n: 0, ms: 0, max: 0, fail: 0, right: 0, wrong: 0 }; for (const k of ['n', 'ms', 'fail', 'right', 'wrong']) o[k] += a[k] || 0; o.max = Math.max(o.max, a.max || 0); }
     // what the marks say about the thresholds
     const marked = []; for (const p of ps) for (const a of p.alerts || []) if (a.verdict && a.check !== 'camera' && a.check !== 'crash') marked.push({ check: a.check, verdict: a.verdict, peak: a.peak });
-    const checks = {}; for (const m of marked) { const c = checks[m.check] = checks[m.check] || { right: 0, wrong: 0, r: [], w: [] }; c[m.verdict]++; (m.verdict === 'right' ? c.r : c.w).push(m.peak); }
+    const fresh = () => ({ right: 0, wrong: 0, missed: 0, near: 0, r: [], w: [] }), checks = {}; for (const p of ps) for (const m of p.missed || []) if (m.check) { const c = checks[m.check] = checks[m.check] || fresh(); c.missed++; if (m.risk >= 0.2) c.near++; }
+    for (const m of marked) { const c = checks[m.check] = checks[m.check] || fresh(); c[m.verdict]++; (m.verdict === 'right' ? c.r : c.w).push(m.peak); }
     for (const [k, c] of Object.entries(checks)) {
       if (c.wrong >= 3 && c.wrong > c.right) c.hint = 'More false alarms than real ones. Lower the sensitivity a step' + (c.r.length ? ' and replay a real failure to make sure it is still caught.' : '.');
-      else if (c.right >= 3 && !c.wrong) c.hint = 'No false alarms so far.'; delete c.r; delete c.w; void k;
+      else if (c.missed >= 2 && c.missed > c.wrong) c.hint = k === 'bed' ? 'It misses things. Try another question or a bigger model.' : c.near * 2 >= c.missed ? 'It misses things it was already worried about. Raise the sensitivity a step, then look at a good print with today\'s settings.' : 'It misses things it did not see at all, so more sensitivity will not help. Try another question or a bigger model, and check the camera\'s view.';
+      else if (c.right >= 3 && !c.wrong && !c.missed) c.hint = 'No false alarms so far.'; delete c.r; delete c.w;
     }
     return { good, bad, cancelled: ps.length - good - bad, seconds: secs, meters: Math.round(meters), by, causes, trend, checks, models };
   }
@@ -136,6 +139,7 @@ function start(port) {
     const labels = [];
     for (const p of library.list()) for (const a of p.alerts || []) { if (!a.verdict || !a.pic) continue; const f = library.file(p.id, 'pics/' + a.pic); if (!f) continue; const n = 'pictures/' + p.id + '-' + a.pic; add(n, fs.readFileSync(f)); labels.push({ picture: n, check: a.check, verdict: a.verdict, boxes: a.boxes || [], text: a.text }); }
     for (const p of library.list()) for (const r of Object.keys(p.marks || {}).length ? monitor.looks(p.id) : []) { const f = r.mark && r.pic && library.file(p.id, 'looks/' + r.pic); if (!f) continue; const n = 'pictures/' + p.id + '-look-' + r.pic; add(n, fs.readFileSync(f)); labels.push({ picture: n, question: r.kind, answer: r.v, model: r.model, verdict: r.mark }); }
+    for (const p of library.list()) for (const x of p.missed || []) { const f = library.file(p.id, 'pics/' + x.pic); if (!f) continue; const n = 'pictures/' + p.id + '-' + x.pic; add(n, fs.readFileSync(f)); labels.push({ picture: n, check: x.check, question: x.kind, verdict: 'missed', what: x.what, text: x.note }); }
     add('labels.json', Buffer.from(JSON.stringify(labels, null, 1))); res.end(Buffer.alloc(1024));
   }
 
@@ -173,20 +177,21 @@ function start(port) {
   /** The same saved pictures, shown to several models one after the other. */
   let versus = null; const versusFile = path.join(store.dir, 'compare.json'); try { versus = JSON.parse(fs.readFileSync(versusFile, 'utf8')); if (versus.running) { versus.running = false; versus.error = 'VoronCAM was restarted'; } } catch (e) { /* none yet */ }
   async function compare(b) {
-    if (versus && versus.running) throw new Bad('A comparison is already running', 409); if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the Jetson now.', 409);
+    if ((versus && versus.running) || improve.scoring) throw new Bad('A comparison is already running', 409); if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the Jetson now.', 409);
     const have = await ai.models(), models = [...new Set((Array.isArray(b.models) ? b.models : []).map(String))].slice(0, 4), n = Math.max(3, Math.min(30, +b.count || 10));
     if (models.length < 2) throw new Bad('Choose two models or more'); for (const m of models) if (!have.includes(m)) throw new Bad(m + ' is not on the Jetson');
-    const all = library.list().filter((p) => !b.print || p.id === b.print).slice(0, 20).flatMap((p) => monitor.looks(p.id).filter((r) => r.pic && r.v).map((r) => Object.assign({ print: p.id }, r)));
+    const all = library.list().filter((p) => !b.print || p.id === b.print).slice(0, 20).flatMap((p) => monitor.looks(p.id).filter((r) => r.pic && r.v).map((r) => Object.assign({ print: p.id, file: 'looks/' + r.pic }, r)))
+      .concat(improve.examples().filter((x) => x.src === 'missed' && (!b.print || x.print === b.print)).map((x) => ({ print: x.print, file: x.file, kind: x.kind, layer: x.layer, at: x.at, v: null, mark: 'missed', what: x.what, blob: x.blob })));
     if (all.length < 3) throw new Bad('There are not enough saved pictures yet. The next print adds them.');
     // marked ones first, then the unusual ones, then an even spread of the rest
-    const odd = (r) => (r.mark ? 3 : 0) + (/failed|warning|gaps|lifting|not_sticking|none|object/.test(Object.values(r.v).join()) ? 1 : 0), mixed = all.map((r, i) => [r, odd(r), (i * 0.618034) % 1]).sort((a, c) => c[1] - a[1] || a[2] - c[2]).map((x) => x[0]), pick = mixed.slice(0, Math.ceil(n / 2)).concat(mixed.slice(Math.ceil(n / 2)).sort((a, c) => (a.at * 0.618 % 1) - (c.at * 0.618 % 1)).slice(0, Math.floor(n / 2)));
-    const j = versus = { running: true, at: Date.now(), models, done: 0, total: pick.length * models.length, rows: pick.map((r) => ({ print: r.print, pic: r.pic, kind: r.kind, layer: r.layer, was: r.v, mark: r.mark || '', by: r.model, out: [] })) };
+    const odd = (r) => (r.mark === 'missed' ? 5 : r.mark ? 3 : 0) + (r.v && /failed|warning|gaps|lifting|not_sticking|none|object/.test(Object.values(r.v).join()) ? 1 : 0), mixed = all.map((r, i) => [r, odd(r), (i * 0.618034) % 1]).sort((a, c) => c[1] - a[1] || a[2] - c[2]).map((x) => x[0]), pick = mixed.slice(0, Math.ceil(n / 2)).concat(mixed.slice(Math.ceil(n / 2)).sort((a, c) => (a.at * 0.618 % 1) - (c.at * 0.618 % 1)).slice(0, Math.floor(n / 2)));
+    const j = versus = { running: true, at: Date.now(), models, done: 0, total: pick.length * models.length, rows: pick.map((r) => ({ print: r.print, file: r.file, kind: r.kind, layer: r.layer, was: r.v, mark: r.mark || '', what: r.what || '', blob: !!r.blob, by: r.model, out: [] })) };
     (async () => {
       for (const [k, m] of models.entries()) {
         j.stage = 'Loading ' + m; try { await ai.warm(m); } catch (e) { /* the first answer is then slower */ }
         for (const r of j.rows) {
-          if (monitor.cur) throw new Error('Stopped, because a print started'); j.stage = m; const f = library.file(r.print, 'looks/' + r.pic); if (!f) { r.out[k] = { error: 'The picture is gone' }; j.done++; continue; }
-          try { const v = await ai.ask(r.kind, fs.readFileSync(f), { model: m, patience: 120e3 }, { urgent: 1, maxAge: 300e3 }); const { ms, model, ...said } = v; void model; r.out[k] = { ms, v: said }; } catch (e) { r.out[k] = { error: e.message }; } j.done++;
+          if (monitor.cur) throw new Error('Stopped, because a print started'); j.stage = m; const f = library.file(r.print, r.file); if (!f) { r.out[k] = { error: 'The picture is gone' }; j.done++; continue; }
+          try { const v = await ai.ask(r.kind, fs.readFileSync(f), { model: m, patience: 120e3, quiet: true }, { urgent: 1, maxAge: 300e3 }); const { ms, model, ...said } = v; void model; r.out[k] = { ms, v: said }; const x = { src: r.mark, was: r.was, blob: r.blob }; if (r.mark && Improve.truth(x)) r.out[k].fits = Improve.fits(said, x); } catch (e) { r.out[k] = { error: e.message }; } j.done++;
         }
       }
     })().catch((e) => { j.error = e.message; }).finally(() => { j.running = false; try { fs.writeFileSync(versusFile, JSON.stringify(j), { mode: 0o600 }); } catch (e) { log(e.message); } });
@@ -278,6 +283,9 @@ function start(port) {
     if (p === '/api/looks') return json(res, { looks: monitor.recent.map((r) => { const o = Object.assign({}, r, { inline: !!r.inline }), pr = r.print && library.get(r.print); if (pr && pr.marks && pr.marks[r.id]) o.mark = pr.marks[r.id]; return o; }) });
     if ((q = /^\/api\/look\/([a-f0-9]{8})\.jpg$/.exec(p))) { const r = monitor.recent.find((x) => x.id === q[1] && x.inline); if (!r) throw new Bad('Not found', 404); res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': r.inline.length, 'cache-control': 'no-store' }); return res.end(r.inline); }
     if (p === '/api/compare-models') { if (post) await compare(await body(req, 8192)); return json(res, versus || {}); }
+    if (p === '/api/missed' && post) { const b = await body(req, 8192); if (b.remove) { improve.unmiss(b.print, String(b.remove)); return json(res, { ok: true }); } return json(res, { ok: true, missed: await improve.miss(b) }); }
+    if (p === '/api/score-question') { if (post) { const b = await body(req, 16384); if (b.stop) improve.stopScore(); else improve.score(b, versus && versus.running); } return json(res, Object.assign({ counts: improve.count() }, improve.view())); }
+    if (p === '/api/report' && post) return json(res, await improve.report(await body(req, 8192)));
     if (p === '/api/side-by-side') return json(res, sideBySide(String(url.searchParams.get('a')), String(url.searchParams.get('b'))));
     if (p === '/api/tune' && !post) return json(res, tuner.view());
     if (p.startsWith('/api/tune/')) {
@@ -341,7 +349,7 @@ function start(port) {
       if (what === 'checks') return json(res, library.rows(pr.id, 'checks').map((r) => { delete r.boxes; return r; }));
       if (what === 'console') return json(res, library.rows(pr.id, 'console'));
       if (what === 'log') { const f = path.join(library.dirOf(pr.id), 'klippy-tail.log'); if (!fs.existsSync(f)) throw new Bad('No log was saved', 404); return sendFile(req, res, f, 'text/plain; charset=utf-8', { 'content-disposition': 'attachment; filename="klippy-' + pr.id + '.log"' }); }
-      if (what === 'replay' && !post) return json(res, jobs.has(pr.id) ? jobs.get(pr.id) : await monitor.replay(pr.id, false));
+      if (what === 'replay' && !post) { const r = jobs.has(pr.id) ? jobs.get(pr.id) : await monitor.replay(pr.id, false); return json(res, r.risks ? Object.assign({ missed: improve.caught(pr, r) }, r) : r); }
       if (what === 'replay' && post) {
         if ([...jobs.values()].some((j) => j.running)) throw new Bad('Another recording is being checked', 409);
         const j = { running: true, done: 0 }; jobs.set(pr.id, j);
@@ -373,7 +381,7 @@ function start(port) {
       res.writeHead(200, Object.assign({ 'content-type': f.type, 'content-length': out.length, etag: f.tag, 'cache-control': 'no-cache', vary: 'accept-encoding' }, enc ? { 'content-encoding': enc } : {})); res.end(req.method === 'HEAD' ? undefined : out);
     } catch (e) {
       if (res.headersSent) return res.destroy();
-      const known = e instanceof Bad || e instanceof Auth.Refused || e instanceof Moonraker.PrinterError;
+      const known = e instanceof Bad || e instanceof Auth.Refused || e instanceof Moonraker.PrinterError || e instanceof Improve.Oops;
       if (!known && !(e instanceof URIError) && !/camera|detector|vision|Jetson|Home Assistant|part|cannot be reached|took too long/i.test(e.message)) log('error: ' + (e.stack || e.message));
       if (e.retry) res.setHeader('retry-after', String(e.retry));
       const code = e instanceof Moonraker.PrinterError ? 502 : e.status || (e instanceof URIError ? 400 : 502);

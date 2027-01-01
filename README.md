@@ -19,7 +19,9 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Recording:** both cameras, searchable, with temperatures, flow, layers and alerts on one timeline. Play it from 0.1× to 60×, or step picture by picture. More pictures a second during the first layer and while a check is worried. A timelapse of each camera.
 - **AI history:** every picture the vision AI looked at, what it said, which model, and how long it took, also when it gave no answer. Mark answers right or wrong.
 - **Compare models:** show the same saved pictures to several models and see speed and answers side by side.
-- **Your own questions:** read, change and test what the vision AI is asked.
+- **Your own questions:** read, change and test what the vision AI is asked. Compare a new question with the saved one on the pictures you marked.
+- **Learns from what it missed:** mark a failure that no check noticed, live or in the recording. VoronCAM then tells you whether your present settings would notice it, and uses the picture to compare questions and models.
+- **Reports:** one button puts an alert, an answer or a moment into a text with pictures, ready to paste into a chat with Claude. Addresses and keys are left out.
 - **Tuning assistant:** prints a small test, takes a sharp picture of every sample and suggests the best first layer height, pressure advance, flow, retraction or bridging (fan, speed and flow).
 - **Print quality:** sharp close-ups through every print, a line evenness score, and two prints side by side with every OrcaSlicer setting that differs.
 - **Print performance:** gantry leveling, probe repeatability, bed mesh, temperatures, motion, electronics and timing for every print, and trends across prints.
