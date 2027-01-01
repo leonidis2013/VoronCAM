@@ -16,6 +16,7 @@ const { Monitor } = require('./lib/monitor');
 const channels = require('./lib/channels');
 const { SmallFeed } = require('./lib/cameras');
 const { Tuner, TuneError } = require('./lib/tune');
+const { FilamentError } = require('./lib/filaments');
 const Improve = require('./lib/improve');
 
 const VERSION = fs.readFileSync(path.join(__dirname, 'VERSION'), 'utf8').trim();
@@ -293,9 +294,10 @@ function start(port) {
       if (!post) throw new Bad('Not found', 404); const b = await body(req, 16384);
       try {
         if (w === 'plan') { const r = tuner.plan(String(b.test), b); return json(res, b.file ? { gcode: r.gcode } : { samples: r.samples, views: r.views, filament: r.filament }); }
+        if (w === 'printed') return json(res, { list: tuner.printed() });
         if (w === 'start') { if (auth.client(req).remote) throw new Bad('A test heats and moves the printer, so it can only be started from your home network.', 403); log('tuning: ' + String(b.test).slice(0, 10) + ' started from ' + auth.client(req).ip); try { await tuner.start(String(b.test), b); } catch (e) { if (e.bed) return json(res, { error: e.message, bed: true }, 409); throw e; } }
-        else if (w === 'stop') await tuner.cancel(); else if (w === 'aim') await tuner.aim(String(b.id), +b.n, b.spot); else if (w === 'turn') tuner.turn(b.axis); else if (w === 'choose') tuner.choose(String(b.id), b.value); else if (w === 'use') await tuner.use(String(b.id)); else if (w === 'delete') tuner.remove(String(b.id)); else throw new Bad('Not found', 404);
-      } catch (e) { if (e instanceof TuneError) throw new Bad(e.message); throw e; }
+        else if (w === 'stop') await tuner.cancel(); else if (w === 'aim') await tuner.aim(String(b.id), +b.n, b.spot); else if (w === 'turn') tuner.turn(b.axis); else if (w === 'choose') tuner.choose(String(b.id), b.value, b.fid); else if (w === 'use') await tuner.use(String(b.id)); else if (w === 'filament-save') tuner.filaments.put(b); else if (w === 'filament-use') tuner.filaments.use(String(b.id || '')); else if (w === 'filament-fine') tuner.filaments.fine(String(b.id), String(b.key)); else if (w === 'filament-delete') tuner.filaments.remove(String(b.id)); else if (w === 'step') { try { tuner.steps.set(String(b.key), b); } catch (e) { throw new Bad(e.message); } } else if (w === 'delete') tuner.remove(String(b.id)); else throw new Bad('Not found', 404);
+      } catch (e) { if (e instanceof TuneError || e instanceof FilamentError) throw new Bad(e.message); throw e; }
       return json(res, tuner.view());
     }
     if (p === '/api/pens') return json(res, { pens: monitor.channels(), graphs: store.cfg.graphs });

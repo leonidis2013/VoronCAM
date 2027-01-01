@@ -141,18 +141,19 @@ const fmtPen = (v, u) => v == null ? '–' : (u === 'layer' || u === 'bytes' || 
 const gdata = {};
 /** Pens with different units are drawn in strips under each other, so each strip has one honest scale. */
 function graphHtml(id, g, data, x0, x1, ends) {
+  const off = (p, q) => q[1] === 0 && p.src.startsWith('g:'); // a set point of 0 means that the heater is off
   const units = []; for (const p of g.pens) { const u = penInfo(p.src).unit; if (!units.includes(u)) units.push(u); }
   const H = [0, 90, 140, 220][g.size]; gdata[id] = { x0, x1, pens: [] };
   const X = (t) => ((t - x0) / (x1 - x0 || 1) * 1000).toFixed(1), gap = (x1 - x0) / 25;
   const strips = units.map((u) => {
     const ps = g.pens.map((p, i) => [p, i]).filter(([p]) => penInfo(p.src).unit === u).map(([p, i]) => { let v = data[p.src] || []; const f = v.findIndex((q) => q[0] >= x0); v = f < 0 ? [] : v.slice(Math.max(0, f - 1)); return { p, i, v }; });
-    let a = Infinity, b = -Infinity; for (const { v } of ps) for (const q of v) { if (q[1] < a) a = q[1]; if (q[1] > b) b = q[1]; }
+    let a = Infinity, b = -Infinity; for (const { p, v } of ps) for (const q of v) { if (off(p, q)) continue; if (q[1] < a) a = q[1]; if (q[1] > b) b = q[1]; }
     const none = a === Infinity; if (none) { a = 0; b = 1; }
     const span = { '°C': 1, '%': 2, layer: 2 }[u] || Math.max(1e-6, Math.abs(b) * 0.02) || 1; if (b - a < span) { const m = (a + b) / 2; a = m - span / 2; b = m + span / 2; } else { const pad = (b - a) * 0.04; if (a !== 0) a -= pad; b += pad; }
     if (units[0] === u) { if (g.min != null) a = g.min; if (g.max != null) b = g.max; if (b <= a) b = a + span; }
     const Y = (y) => (H - 3 - (Math.max(a, Math.min(b, y)) - a) / (b - a) * (H - 6)).toFixed(1);
-    const lines = ps.map(({ p, v }) => { let d = '', last = null; for (const q of v) { d += (last === null || q[0] - last > gap ? 'M' : 'L') + X(q[0]) + ' ' + Y(q[1]); last = q[0]; } return d ? `<path class="pen ${p.style}" style="stroke:var(--p${p.color})" d="${d}"/>` : ''; }).join('');
-    ps.forEach(({ p, i, v }) => { gdata[id].pens[i] = { v, u }; void p; });
+    const lines = ps.map(({ p, v }) => { let d = '', last = null; for (const q of v) { if (off(p, q)) { last = null; continue; } d += (last === null || q[0] - last > gap ? 'M' : 'L') + X(q[0]) + ' ' + Y(q[1]); last = q[0]; } return d ? `<path class="pen ${p.style}" style="stroke:var(--p${p.color})" d="${d}"/>` : ''; }).join('');
+    ps.forEach(({ p, i, v }) => { gdata[id].pens[i] = { v, u, set: p.src.startsWith('g:') }; });
     const mid = (H / 2).toFixed(1);
     return `<div class="strip"><svg viewBox="0 0 1000 ${H}" style="height:${H}px" preserveAspectRatio="none" aria-hidden="true"><path class="gr" d="M0 3H1000M0 ${mid}H1000M0 ${H - 3}H1000"/>${lines}</svg><span class="ax" style="top:4px">${fmtPen(b, u)}</span><span class="ax" style="bottom:4px">${fmtPen(a, u)}</span>${none ? '<span class="none">No values yet</span>' : ''}</div>`;
   }).join('');
@@ -161,7 +162,7 @@ function graphHtml(id, g, data, x0, x1, ends) {
 /** Shows the values at one moment; null means the newest. */
 function graphAt(el, x, label) {
   const G = gdata[el.dataset.g]; if (!G) return; const cx = $('.cx', el); if (cx) { cx.hidden = x == null; if (x != null) cx.style.left = Math.max(0, Math.min(100, (x - G.x0) / (G.x1 - G.x0 || 1) * 100)) + '%'; }
-  G.pens.forEach((p, i) => { const o = $(`[data-pv="${i}"]`, el); if (!o) return; const v = p.v; if (!v.length) { o.textContent = '–'; return; } let q = v[v.length - 1]; if (x != null) { let lo = 0, hi = v.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (v[m][0] <= x) lo = m; else hi = m - 1; } q = v[lo]; } o.textContent = fmtPen(q[1], p.u); });
+  G.pens.forEach((p, i) => { const o = $(`[data-pv="${i}"]`, el); if (!o) return; const v = p.v; if (!v.length) { o.textContent = '–'; return; } let q = v[v.length - 1]; if (x != null) { let lo = 0, hi = v.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (v[m][0] <= x) lo = m; else hi = m - 1; } q = v[lo]; } o.textContent = p.set && q[1] === 0 ? 'off' : fmtPen(q[1], p.u); });
   const t = $('[data-at-x]', el); if (t) t.textContent = x == null ? '' : label(x);
 }
 const graphX = (el, e) => { const G = gdata[el.dataset.g], r = $('.strip', el).getBoundingClientRect(); return G.x0 + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (G.x1 - G.x0); };

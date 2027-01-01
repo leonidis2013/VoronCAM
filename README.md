@@ -22,7 +22,9 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Your own questions:** read, change and test what the vision AI is asked. Compare a new question with the saved one on the pictures you marked.
 - **Learns from what it missed:** mark a failure that no check noticed, live or in the recording. VoronCAM then tells you whether your present settings would notice it, and uses the picture to compare questions and models.
 - **Reports:** one button puts an alert, an answer or a moment into a text with pictures, ready to paste into a chat with Claude. Addresses and keys are left out.
-- **Tuning assistant:** prints a small test, takes a sharp picture of every sample and suggests the best first layer height, pressure advance, flow, retraction or bridging (fan, speed and flow).
+- **Filament tuning:** prints a small test, takes a sharp picture of every sample and suggests the best value, in OrcaSlicer's order: temperature, max volumetric speed, first layer height, pressure advance, flow, retraction and bridging (fan, speed and flow).
+- **Filament library:** every tuned value of every filament with its unit, date and pictures. A test starts from these values and saves its result to them. When an early value changes, the later ones are marked.
+- **Printer tuning:** Voron's own steps in Voron's order, with targets, commands and a place for your results.
 - **Print quality:** sharp close-ups through every print, a line evenness score, and two prints side by side with every OrcaSlicer setting that differs.
 - **Print performance:** gantry leveling, probe repeatability, bed mesh, temperatures, motion, electronics and timing for every print, and trends across prints.
 - **Your own graphs:** choose the pens, colors, scale and time in Settings, live and for recordings. Any number Klipper knows can be a pen.
@@ -68,6 +70,9 @@ The **Tuning** tab needs a nozzle camera. Aim it once: VoronCAM prints a small c
 - **It is not AI.** The pictures are measured with plain image math. The vision AI only checks that the bed is empty before a test.
 - **Help is on the page.** Every test shows drawings of good and bad samples, and the **?** at the top explains the rest.
 - **Faster repeats.** Most of the time goes to heating, heat soak and leveling. If your start macro takes `SOAK=` (minutes), set a shorter soak while the printer is still hot.
+- **Printer first, then filament.** The Printer tuning part lists Voron's steps. VoronCAM does not run those commands.
+- **Choose a filament.** Its values are carried from test to test, and the sample you choose is saved to it. The first start makes entries from your earlier tests.
+- **The temperature test** changes the hotend temperature while it runs, from hot to cold, and waits for each step.
 - **It suggests, you decide.** The measuring compares pictures, so light, a shiny bed or black filament can fool it. Look at the pictures before you choose.
 - **It never changes the printer's configuration.** You enter the value in OrcaSlicer. Pressure advance can also be set until Klipper restarts.
 - The test starts with `PRINT_START BED_TEMP={bed} EXTRUDER_TEMP={temp}` and ends with `PRINT_END`. If your macros use other names, change the lines on the same page. **Look at the G-code** shows the whole test before you run it.
