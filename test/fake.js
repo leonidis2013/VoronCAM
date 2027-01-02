@@ -48,8 +48,9 @@ async function world({ rate = 1 } = {}) {
   w.runScan = () => { const stops = []; for (const y of [165, 175, 185]) for (let x = 70; x <= 280; x += 10) stops.push([x, y, 4.2]); w.macro.scanning = 1; w.at = stops[0]; w.moving = false; let i = -1; const t = setInterval(() => { if (i < 0) { w.macro.scanning = 2; w.slow = true; } if (++i >= stops.length) { clearInterval(t); w.macro.scanning = 0; w.at = null; w.slow = false; w.nozSet = 'noz'; return; } w.nozSet = Math.abs(stops[i][0] - 170) < 11 && stops[i][1] === 175 ? 'flaw' : 'noz'; w.at = stops[i]; }, 350); };
   w.files = {}; w.right = 0.024; w.advance = 0.03; w.tuneT = null;
   w.runTune = (name) => {
-    const l = w.files[name].split('\n'), aim = /Aim/.test(l[0]), pa = l.filter((x) => x.startsWith('SET_PRESSURE')).map((x) => +x.split('=')[1]).slice(0, -1), stops = [];
+    const l = w.files[name].split('\n'), aim = /Aim/.test(l[0]), hand = /: (Size|Fit)/.test(l[0]), pa = l.filter((x) => x.startsWith('SET_PRESSURE')).map((x) => +x.split('=')[1]).slice(0, -1), stops = [];
     let x = 0, y = 0, z = 0; for (const c of l) { const m = (k) => { const q = new RegExp(' ' + k + '(-?[\\d.]+)').exec(c); return q ? +q[1] : null; }; if (c.startsWith('G1')) { x = m('X') ?? x; y = m('Y') ?? y; z = m('Z') ?? z; } if (c === 'G4 P4000') stops.push([x, y, z]); }
+    if (hand) { Object.assign(job, { state: 'printing', filename: name, total: 5, print: 5, used: 60, z: 2, excluded: [], begun: Date.now() / 1000 }); clearTimeout(w.tuneT); w.tuneT = setTimeout(() => { if (job.state === 'printing') { job.state = w.failTune ? 'error' : 'complete'; job.said = w.failTune || ''; } }, 3500); return; }
     const use = aim ? stops.filter((_, i) => [6, 7, 8, 11, 12, 13, 16, 17, 18].includes(i)) : stops;
     const cross = (dx, dy) => (u, v) => { const a = u + dx, b = v + dy; return (Math.abs(a) < 5 && Math.abs(b) < 0.4) || (Math.abs(a) < 0.4 && Math.abs(b) < 5) ? 0.8 : null; };
     const vs = (l[1] || '').slice(2).split(', ').map(Number), heat = /: Temperature/.test(l[0]), melt = /: Max vol/.test(l[0]); // right: 255 °C and 16 mm³/s
@@ -61,11 +62,11 @@ async function world({ rate = 1 } = {}) {
     const t = Date.now() / 1000, on = job.state === 'printing' && job.print > 0, a = job.print;
     return {
       webhooks: { state: job.klippy, state_message: job.msg || 'Printer is ready' },
-      print_stats: { filename: job.filename, total_duration: job.total, print_duration: job.print, filament_used: job.used, state: job.state, message: '', info: { total_layer: null, current_layer: null } },
+      print_stats: { filename: job.filename, total_duration: job.total, print_duration: job.print, filament_used: job.used, state: job.state, message: job.said || '', info: { total_layer: null, current_layer: null } },
       virtual_sdcard: { progress: job.used / 3000 }, extruder: { temperature: 250 + Math.sin(t) * 0.4, target: job.state === 'standby' ? 0 : 250, power: 0.33, pressure_advance: w.advance }, heater_bed: { temperature: 110 + Math.sin(t / 3) * 0.1, target: job.state === 'standby' ? 0 : 110, power: 0.21 },
       'temperature_sensor EBB_NTC': { temperature: 58 + Math.sin(t / 9) }, 'temperature_sensor MCU': { temperature: 41 }, 'temperature_sensor SoC': { temperature: 35 }, 'temperature_host SoC': { temperature: 35 }, fan: { speed: 0.3 },
       motion_report: w.at ? { live_position: [...w.at, job.used], live_velocity: w.moving ? 90 : w.slow ? 10 : 0, live_extruder_velocity: 0 } : { live_position: [90 + 170 * (0.5 + 0.5 * Math.sin(a * 0.9)), 175 + 14 * Math.sin(a * 3), job.z, job.used], live_velocity: on ? 90 + 40 * Math.sin(a) : 0, live_extruder_velocity: on ? 3.2 + Math.sin(a) : 0 },
-      gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_maximum: [350, 350, 340, 0] },
+      gcode_move: { gcode_position: [0, 0, job.z, 0], speed_factor: 1, extrude_factor: 1, homing_origin: [0, 0, 0, 0] }, toolhead: { homed_axes: 'xyz', stalls: 0, axis_minimum: [0, 0, -5, 0], axis_maximum: [350, 350, 340, 0] }, skew_correction: { current_profile_name: '' }, configfile: { settings: { 'skew_correction lantern': { xy_skew: 0.0068416, xz_skew: 0.00094, yz_skew: -0.0023 }, 'gcode_macro print_start': { gcode: '\n{% set s = params.SOAK|default(10)|int %}\nG28\n  SKEW_PROFILE LOAD=Lantern\n' } } },
       system_stats: { sysload: 1.1, memavail: 3300000 }, mcu: { last_stats: { bytes_retransmit: 9, bytes_invalid: 0, mcu_awake: 0.01 } }, 'canbus_stats EBBCan': { rx_error: 0, tx_error: 0, tx_retries: job.retries },
       exclude_object: { objects: names.map(([name, x, y]) => ({ name, center: [x, y], polygon: [[x - 22, y - 22], [x + 22, y - 22], [x + 22, y + 22], [x - 22, y + 22]] })), excluded_objects: job.excluded, current_object: on ? names[Math.floor(a / 5) % 3][0] : null },
       display_status: { progress: 0, message: w.msg || null },
@@ -80,7 +81,7 @@ async function world({ rate = 1 } = {}) {
   w.printer = await listen(async (req, res) => {
     const u = new URL(req.url, 'http://x'), p = u.pathname;
     if (p === '/cam1') return stream(req, res, () => pics[w.overSet]); if (p === '/cam2') return stream(req, res, () => (w.shot ? [w.shot] : pics[w.nozSet]));
-    if (p.startsWith('/server/files/gcodes/') && !req.headers.range) { w.reads = (w.reads || 0) + 1; res.writeHead(200); return res.end('M83\nG1 X300 Y3 E9\n;TYPE:Outer wall\n' + [68, 153, 238].map((x) => 'G1 X' + x + ' Y170 F9000\nG1 X' + (x + 44) + ' Y170 E2\nG1 X' + (x + 44) + ' Y180 E1\nG1 X' + x + ' Y180 E2\n').join('') + '_VORONCAM_SCAN CURRENT_LAYER=2\nG1 X1 Y1 E9\n'); }
+    if (p.startsWith('/server/files/gcodes/') && !req.headers.range) { w.reads = (w.reads || 0) + 1; res.writeHead(200); return res.end('M83\nG1 X300 Y3 E9\n;TYPE:Outer wall\n' + [68, 153, 238].map((x) => 'G1 X' + x + ' Y170 F9000\nG1 X' + (x + 44) + ' Y170 E2\nG1 X' + (x + 44) + ' Y180 E1\nG1 X' + x + ' Y180 E2\n').join('') + '_VORONCAM_SCAN CURRENT_LAYER=2\nG1 X20 Y1 E9\n' + (w.tail || '')); }
     if (p.startsWith('/server/files/gcodes/')) { res.writeHead(206); return res.end('G1 X1\n; filament used [mm] = 3000\n; layer_height = 0.2\n; pressure_advance = ' + (w.slicerPa || 0.02) + '\n; printhost_apikey = SECRET\n; machine_start_gcode = X\n' + Array.from({ length: 12 }, (_, i) => '; setting_' + 'abcdefghijkl'[i] + ' = ' + i).join('\n') + '\n'); }
     if (p === '/printer/objects/list') return json(res, { result: { objects: Object.keys(status()) } });
     if (p === '/printer/objects/query') { const s = status(), o = {}; for (const [k, v] of u.searchParams) if (s[k]) o[k] = v ? Object.fromEntries(v.split(',').map((f) => [f, s[k][f]])) : s[k]; return json(res, { result: { status: o } }); }

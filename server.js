@@ -122,7 +122,7 @@ function start(port) {
     const trend = ps.filter((p) => p.perf).slice(0, 60).reverse().map((p) => ({ id: p.id, file: p.file, t: p.started, ok: p.status === 'completed', gantry: p.perf.gantry && p.perf.gantry.before, passes: p.perf.gantry && p.perf.gantry.passes, probe: p.perf.probe && p.perf.probe.avg, mesh: p.perf.mesh && p.perf.mesh.range, hotend: p.perf.heat.extruder && p.perf.heat.extruder.std, bed: p.perf.heat.heater_bed && p.perf.heat.heater_bed.std, prep: p.perf.time.prep, even: p.quality ? p.quality.even : null, filament: p.filament || p.material || '' }));
     const models = {}; for (const p of library.list()) for (const [m, a] of Object.entries(p.ai || {})) { const o = models[m] = models[m] || { n: 0, ms: 0, max: 0, fail: 0, right: 0, wrong: 0 }; for (const k of ['n', 'ms', 'fail', 'right', 'wrong']) o[k] += a[k] || 0; o.max = Math.max(o.max, a.max || 0); }
     // what the marks say about the thresholds
-    const marked = []; for (const p of ps) for (const a of p.alerts || []) if (a.verdict && a.check !== 'camera' && a.check !== 'crash') marked.push({ check: a.check, verdict: a.verdict, peak: a.peak });
+    const marked = []; for (const p of ps) for (const a of p.alerts || []) if (a.verdict && !['camera', 'crash', 'range', 'ai', 'disk'].includes(a.check)) marked.push({ check: a.check, verdict: a.verdict, peak: a.peak });
     const fresh = () => ({ right: 0, wrong: 0, missed: 0, near: 0, r: [], w: [] }), checks = {}; for (const p of ps) for (const m of p.missed || []) if (m.check) { const c = checks[m.check] = checks[m.check] || fresh(); c.missed++; if (m.risk >= 0.2) c.near++; }
     for (const m of marked) { const c = checks[m.check] = checks[m.check] || fresh(); c[m.verdict]++; (m.verdict === 'right' ? c.r : c.w).push(m.peak); }
     for (const [k, c] of Object.entries(checks)) {
@@ -161,7 +161,7 @@ function start(port) {
       await ai.ensure(true); const q = ai.pullView(); if (q) throw new Error(q.active ? 'The model is downloading first. Test again when it is done.' : q.error);
       const pic = await image.jpeg(await monitor.cams[cam].next(10000), store.cfg.cameras[cam], cam === 'nozzle' ? 768 : 896); t.pic = 'data:image/jpeg;base64,' + pic.toString('base64');
       let mem = null; try { mem = await ai.memory(); } catch (e) { /* not Ollama, or an old one */ }
-      if (mem && !mem.loaded) { t.stage = 'Loading the model into the Jetson\'s memory. The first time takes a while'; t.others = mem.others; await ai.warm(); }
+      if (mem && !mem.loaded) { t.stage = 'Loading the model into the memory of the AI server. The first time takes a while'; t.others = mem.others; await ai.warm(); }
       t.stage = 'The Jetson is looking at the picture'; const t1 = Date.now();
       const v = await ai.ask(kind, pic, Object.assign({ layer: 0, patience: 240e3 }, prompt == null ? {} : { prompt }, kind === 'overview' && monitor.cur ? monitor.ctx() : {}), { urgent: 5, maxAge: 240e3 });
       try { mem = await ai.memory(); } catch (e) { /* the same */ }
@@ -169,18 +169,18 @@ function start(port) {
       t.ok = !slow; t.gpu = mem ? mem.gpu : null;
       t.text = ({ nozzle: 'Plastic flow: ' + v.flow, layer1: 'First layer: ' + String(v.adhesion).replace('_', ' '), scan: 'First layer: ' + String(v.adhesion).replace('_', ' '), bed: 'Bed: ' + v.bed, overview: 'Print: ' + v.status }[kind] + (v.blob ? ', blob on the nozzle' : '')) + ', ' + Math.round(v.confidence * 100) + '% sure. ' + v.reason;
       t.speed = 'Answered in ' + s.toFixed(1) + ' s' + (t.gpu === null ? '.' : ', ' + (t.gpu >= 99 ? 'fully on the GPU.' : t.gpu <= 1 ? 'on the CPU only.' : t.gpu + '% on the GPU.'));
-      if (t.gpu !== null && t.gpu < 50) t.advice = 'Ollama is not using the Jetson\'s GPU. Restart it with JETSON_JETPACK=6 in its environment, then test again. The guide on GitHub has the steps.';
-      else if (slow) t.advice = 'That is too slow to follow a first layer.' + (mem && mem.others && mem.others.length ? ' ' + mem.others.join(', ') + ' is in the Jetson\'s memory too.' : '') + ' Try qwen3-vl:2b-instruct.';
-    })().catch((e) => { t.error = e.message + (/too long/.test(e.message) ? '. Check on the Jetson with "ollama ps" that the model runs on the GPU, or try a smaller model.' : ''); }).finally(() => { t.running = false; t.seconds = Math.round((Date.now() - t.from) / 1000); });
+      if (t.gpu !== null && t.gpu < 50) t.advice = 'Ollama is not using the GPU of its server. Give its container access to the GPU, then test again. On a Jetson it also needs JETSON_JETPACK=6 in its environment. The guide on GitHub has the steps.';
+      else if (slow) t.advice = 'That is too slow to follow a first layer.' + (mem && mem.others && mem.others.length ? ' ' + mem.others.join(', ') + ' is in its memory too.' : '') + ' Try qwen3-vl:2b-instruct.';
+    })().catch((e) => { t.error = e.message + (/too long/.test(e.message) ? '. Check on the AI server with "ollama ps" that the model runs on the GPU, or try a smaller model.' : ''); }).finally(() => { t.running = false; t.seconds = Math.round((Date.now() - t.from) / 1000); });
     return t;
   }
 
   /** The same saved pictures, shown to several models one after the other. */
   let versus = null; const versusFile = path.join(store.dir, 'compare.json'); try { versus = JSON.parse(fs.readFileSync(versusFile, 'utf8')); if (versus.running) { versus.running = false; versus.error = 'VoronCAM was restarted'; } } catch (e) { /* none yet */ }
   async function compare(b) {
-    if ((versus && versus.running) || improve.scoring) throw new Bad('A comparison is already running', 409); if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the Jetson now.', 409);
+    if ((versus && versus.running) || improve.scoring) throw new Bad('A comparison is already running', 409); if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the AI server now.', 409);
     const have = await ai.models(), models = [...new Set((Array.isArray(b.models) ? b.models : []).map(String))].slice(0, 4), n = Math.max(3, Math.min(30, +b.count || 10));
-    if (models.length < 2) throw new Bad('Choose two models or more'); for (const m of models) if (!have.includes(m)) throw new Bad(m + ' is not on the Jetson');
+    if (models.length < 2) throw new Bad('Choose two models or more'); for (const m of models) if (!have.includes(m)) throw new Bad(m + ' is not on the AI server');
     const all = library.list().filter((p) => !b.print || p.id === b.print).slice(0, 20).flatMap((p) => monitor.looks(p.id).filter((r) => r.pic && r.v).map((r) => Object.assign({ print: p.id, file: 'looks/' + r.pic }, r)))
       .concat(improve.examples().filter((x) => x.src === 'missed' && (!b.print || x.print === b.print)).map((x) => ({ print: x.print, file: x.file, kind: x.kind, layer: x.layer, at: x.at, v: null, mark: 'missed', what: x.what, blob: x.blob })));
     if (all.length < 3) throw new Bad('There are not enough saved pictures yet. The next print adds them.');
@@ -272,8 +272,8 @@ function start(port) {
       if (w === 'detector') { await ai.detectorHealth(); const pic = await image.jpeg(await monitor.cams.overview.next(), store.cfg.cameras.overview, 1280); const d = await ai.detect(pic); return json(res, { ok: true, text: 'Working (' + d.ms + ' ms). Current score: ' + Math.round(d.p * 100) + '%' }); }
       if (w === 'models') return json(res, { ok: true, models: await ai.models() });
       if (w === 'model') { await ai.ensure(true); return json(res, { ok: true, pull: ai.pullView() }); }
-      if (w === 'vision' || w === 'nozzle') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); return json(res, tryVision(w === 'nozzle' ? 'nozzle' : 'overview')); }
-      if (w === 'prompt') { if (!ai.hasVision) throw new Bad('Enter the Jetson\'s address first'); const b = await body(req, 16384); if (!Ai.P[b.kind]) throw new Bad('Unknown question'); return json(res, tryVision(['layer1', 'scan', 'nozzle'].includes(b.kind) ? 'nozzle' : 'overview', b.kind, String(b.text || '').slice(0, 4000))); }
+      if (w === 'vision' || w === 'nozzle') { if (!ai.hasVision) throw new Bad('Enter the address of the AI server first'); return json(res, tryVision(w === 'nozzle' ? 'nozzle' : 'overview')); }
+      if (w === 'prompt') { if (!ai.hasVision) throw new Bad('Enter the address of the AI server first'); const b = await body(req, 16384); if (!Ai.P[b.kind]) throw new Bad('Unknown question'); return json(res, tryVision(['layer1', 'scan', 'nozzle'].includes(b.kind) ? 'nozzle' : 'overview', b.kind, String(b.text || '').slice(0, 4000))); }
       if (w === 'phones') return json(res, { ok: true, services: await notify.services() });
       if (w === 'alert') { let pic = null; try { pic = await image.jpeg(await monitor.cams.overview.next(5000), store.cfg.cameras.overview, 768); } catch (e) { /* without a picture */ } const r = await notify.send({ id: crypto.randomBytes(6).toString('hex'), level: 1, title: 'VoronCAM test', text: 'Alerts reach this phone.', picture: pic, buttons: [] }); if (!r.sent) throw new Bad(r.failed[0] || 'No way to send alerts is set up yet'); return json(res, { ok: true, text: 'Sent' }); }
       throw new Bad('Not found', 404);
@@ -296,7 +296,7 @@ function start(port) {
         if (w === 'plan') { const r = tuner.plan(String(b.test), b); return json(res, b.file ? { gcode: r.gcode } : { samples: r.samples, views: r.views, filament: r.filament }); }
         if (w === 'printed') return json(res, { list: tuner.printed() });
         if (w === 'start') { if (auth.client(req).remote) throw new Bad('A test heats and moves the printer, so it can only be started from your home network.', 403); log('tuning: ' + String(b.test).slice(0, 10) + ' started from ' + auth.client(req).ip); try { await tuner.start(String(b.test), b); } catch (e) { if (e.bed) return json(res, { error: e.message, bed: true }, 409); throw e; } }
-        else if (w === 'stop') await tuner.cancel(); else if (w === 'aim') await tuner.aim(String(b.id), +b.n, b.spot); else if (w === 'turn') tuner.turn(b.axis); else if (w === 'choose') tuner.choose(String(b.id), b.value, b.fid); else if (w === 'use') await tuner.use(String(b.id)); else if (w === 'filament-save') tuner.filaments.put(b); else if (w === 'filament-use') tuner.filaments.use(String(b.id || '')); else if (w === 'filament-fine') tuner.filaments.fine(String(b.id), String(b.key)); else if (w === 'filament-delete') tuner.filaments.remove(String(b.id)); else if (w === 'skip') tuner.skip(String(b.id)); else if (w === 'step') { try { tuner.steps.set(String(b.key), b); } catch (e) { throw new Bad(e.message); } } else if (w === 'delete') tuner.remove(String(b.id)); else throw new Bad('Not found', 404);
+        else if (w === 'stop') await tuner.cancel(); else if (w === 'aim') await tuner.aim(String(b.id), +b.n, b.spot); else if (w === 'turn') tuner.turn(b.axis); else if (w === 'choose') tuner.choose(String(b.id), b.value, b.fid); else if (w === 'size') tuner.sized(String(b.id), b.size, b.fid); else if (w === 'use') await tuner.use(String(b.id)); else if (w === 'filament-save') tuner.filaments.put(b); else if (w === 'filament-use') tuner.filaments.use(String(b.id || '')); else if (w === 'filament-fine') tuner.filaments.fine(String(b.id), String(b.key)); else if (w === 'filament-delete') tuner.filaments.remove(String(b.id)); else if (w === 'skip') tuner.skip(String(b.id)); else if (w === 'step') { try { tuner.steps.set(String(b.key), b); } catch (e) { throw new Bad(e.message); } } else if (w === 'delete') tuner.remove(String(b.id)); else throw new Bad('Not found', 404);
       } catch (e) { if (e instanceof TuneError || e instanceof FilamentError) throw new Bad(e.message); throw e; }
       return json(res, tuner.view());
     }
@@ -338,7 +338,7 @@ function start(port) {
       if (what === 'scan' && post) {
         const b = await body(req, 1024), sc = pr.scan; if (!sc || sc.live || !library.rows(pr.id, 'scan').some((r) => r.pic)) throw new Bad('This print has no scan photos'); if (sc.again && sc.again.running) throw new Bad('Already looking', 409);
         if (b.trim) { if (!(sc.again && sc.again.ok)) throw new Bad('Let VoronCAM look for problems first'); return json(res, { removed: monitor.trimScan(pr.id) }); }
-        if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the Jetson now.', 409); monitor.rescan(pr.id); return json(res, { ok: true });
+        if (monitor.cur) throw new Bad('Wait until the print is done. The checks need the AI server now.', 409); monitor.rescan(pr.id); return json(res, { ok: true });
       }
       if (what === 'scan') {
         const by = {}, old = {}; for (const r of library.rows(pr.id, 'spots')) by[r.t] = r; for (const r of library.rows(pr.id, 'checks')) if (r.scan) old[r.scan] = { adhesion: r.adhesion, confidence: r.confidence, reason: r.reason };
@@ -384,7 +384,7 @@ function start(port) {
     } catch (e) {
       if (res.headersSent) return res.destroy();
       const known = e instanceof Bad || e instanceof Auth.Refused || e instanceof Moonraker.PrinterError || e instanceof Improve.Oops;
-      if (!known && !(e instanceof URIError) && !/camera|detector|vision|Jetson|Home Assistant|part|cannot be reached|took too long/i.test(e.message)) log('error: ' + (e.stack || e.message));
+      if (!known && !(e instanceof URIError) && !/camera|detector|vision|AI server|Home Assistant|part|cannot be reached|took too long/i.test(e.message)) log('error: ' + (e.stack || e.message));
       if (e.retry) res.setHeader('retry-after', String(e.retry));
       const code = e instanceof Moonraker.PrinterError ? 502 : e.status || (e instanceof URIError ? 400 : 502);
       json(res, { error: e.message || 'Something went wrong', confirm: e instanceof Auth.Refused && e.status === 403 && /Confirm/.test(e.message) || undefined }, code);

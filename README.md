@@ -13,7 +13,7 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Filament run-out:** uses a filament sensor if Klipper has one, and the nozzle camera.
 - **Nozzle blob or knocked camera:** compares the nozzle with its normal view. Needs no AI.
 - **Two levels:** choose what happens when it *looks like* it is going wrong, and when it *really has*: nothing, alert, alert and pause if you don't answer, or pause right away.
-- **AI log:** the last exchanges with the vision AI word for word, and when the Jetson dropped off and came back.
+- **AI log:** the last exchanges with the vision AI word for word, and when the AI server dropped off and came back.
 - **What is going on:** `M117` and `RESPOND` messages from your macros, bed heating, homing, leveling and mesh, in one list with the alerts.
 - **Skip one part** and keep the rest printing. VoronCAM suggests which one.
 - **Recording:** both cameras, searchable, with temperatures, flow, layers and alerts on one timeline. Play it from 0.1× to 60×, or step picture by picture. More pictures a second during the first layer and while a check is worried. A timelapse of each camera.
@@ -22,12 +22,15 @@ Watches, records and reports on your Klipper prints, on your own server. A self-
 - **Your own questions:** read, change and test what the vision AI is asked. Compare a new question with the saved one on the pictures you marked.
 - **Learns from what it missed:** mark a failure that no check noticed, live or in the recording. VoronCAM then tells you whether your present settings would notice it, and uses the picture to compare questions and models.
 - **Reports:** one button puts an alert, an answer or a moment into a text with pictures, ready to paste into a chat with Claude. Addresses and keys are left out.
-- **Filament tuning:** prints a small test, takes a sharp picture of every sample and suggests the best value, in OrcaSlicer's order: temperature, max volumetric speed, first layer height, pressure advance, flow, retraction and bridging (fan, speed and flow).
+- **Filament tuning:** prints a small test, takes a sharp picture of every sample and suggests the best value, in OrcaSlicer's order: temperature, max volumetric speed, first layer height, pressure advance, flow, cooling (fan and layer time), retraction and bridging (fan, speed and flow). Then size and shrinkage with a caliper, and a fit test by hand.
 - **Filament library:** every tuned value of every filament with its unit, date and pictures. A test starts from these values and saves its result to them. When an early value changes, the later ones are marked.
-- **Printer tuning:** Voron's own steps in Voron's order, with targets, commands and a place for your results.
+- **Printer tuning:** Voron's own steps in Voron's order, then max acceleration and speed, fine vertical lines (VFA) and skew, with targets, commands and a place for your results.
 - **Print quality:** sharp close-ups through every print, a line evenness score, and two prints side by side with every OrcaSlicer setting that differs.
 - **Print performance:** gantry leveling, probe repeatability, bed mesh, temperatures, motion, electronics and timing for every print, and trends across prints.
 - **Your own graphs:** choose the pens, colors, scale and time in Settings, live and for recordings. Any number Klipper knows can be a pen.
+- **Does it fit?** The whole G-code file is read as a print starts, with Klipper's skew correction added. A move past the end of an axis is reported then, not hours later when Klipper gets there.
+- **Plain words:** common Klipper errors come with what they mean and what to check first.
+- **Watches the watchers:** you are told when a camera, the detector or the recording stops working during a print. A pause that fails is tried again, and so is an urgent message that reached nobody.
 - **Crash context:** when Klipper stops, the video, readings and the end of `klippy.log` are kept.
 - **Alerts** through the Home Assistant app (buttons work from anywhere) and ntfy.
 - **Made for** computers, phones (add it to the Home Screen) and a wall panel.
@@ -69,9 +72,10 @@ The **Tuning** tab needs a nozzle camera. Aim it once: VoronCAM prints a small c
 - **Stay at the printer.** A test heats, homes and moves right away. It can only be started from your home network, and only after you confirm that the bed is clear.
 - **It is not AI.** The pictures are measured with plain image math. The vision AI only checks that the bed is empty before a test.
 - **Help is on the page.** Every test shows drawings of good and bad samples, and the **?** at the top explains the rest.
-- **Faster repeats.** Most of the time goes to heating, heat soak and leveling. If your start macro takes `SOAK=` (minutes), set a shorter soak while the printer is still hot.
+- **Faster repeats.** Most of the time goes to heating, heat soak and leveling. If your start macro takes `SOAK=` (minutes), VoronCAM fills in a shorter soak while the printer is still hot.
 - **Printer first, then filament.** The Printer tuning part lists Voron's steps. VoronCAM does not run those commands.
 - **Choose a filament.** Its values are carried from test to test, and the sample you choose is saved to it. The first start makes entries from your earlier tests.
+- **Size and fit need no camera.** The size test prints a plus sign of 120 mm. Your four caliper readings give OrcaSlicer's Shrinkage (XY) and X-Y compensation. The fit test prints holes with growing gaps and a peg.
 - **The temperature test** changes the hotend temperature while it runs, from hot to cold, and waits for each step.
 - **It suggests, you decide.** The measuring compares pictures, so light, a shiny bed or black filament can fool it. Look at the pictures before you choose.
 - **It never changes the printer's configuration.** You enter the value in OrcaSlicer. Pressure advance can also be set until Klipper restarts.
